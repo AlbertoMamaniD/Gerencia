@@ -4,7 +4,7 @@
  */
 
 import { AlertType, BudgetConfig, MeterCaptureRecord } from '@/domain/types';
-import { createDemoDaily, MeterLedger } from '@/domain/meter';
+import { MeterLedger } from '@/domain/meter';
 import type { ThemePreference } from '@/theme/ThemeProvider';
 
 export interface PersistedState {
@@ -35,12 +35,12 @@ export const DEFAULT_BUDGET: BudgetConfig = {
   warningThresholdPct: 80,
 };
 
-export const DEMO_START_KWH = 150.0;
-export const DEMO_CYCLE_START_KWH = 120.0;
+export const DEMO_START_KWH = 0;
+export const DEMO_CYCLE_START_KWH = 0;
 
-/** Libro de demostración: ~85 kWh consumidos en el ciclo y 6 días de historial. */
-export function createDemoLedger(now: Date = new Date()): MeterLedger {
-  return { meterKWh: DEMO_START_KWH, cycleStartKWh: DEMO_CYCLE_START_KWH, daily: createDemoDaily(now) };
+/** Estado inicial limpio para una instalación nueva (sin lecturas inventadas). */
+export function createDemoLedger(_now: Date = new Date()): MeterLedger {
+  return { meterKWh: DEMO_START_KWH, cycleStartKWh: DEMO_CYCLE_START_KWH, daily: {} };
 }
 
 export function createInitialPersistedState(now: Date = new Date()): PersistedState {

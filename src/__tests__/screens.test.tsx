@@ -28,6 +28,7 @@ beforeEach(() => {
 
 describe('Inicio', () => {
   it('muestra el resumen y las alertas activas', async () => {
+    useEnergyStore.setState({ ledger: { meterKWh: 50, cycleStartKWh: 0, daily: {} } });
     useEnergyStore.getState().updateBudget({ monthlyBudgetBs: 10 });
     await renderWithProviders(<DashboardScreen />);
     expect(screen.getByText('Gasto del ciclo')).toBeOnTheScreen();

@@ -29,6 +29,7 @@ describe('useAlertNotifications', () => {
     expect(Notifications.scheduleNotificationAsync).not.toHaveBeenCalled();
 
     await act(async () => {
+      useEnergyStore.setState({ ledger: { meterKWh: 50, cycleStartKWh: 0, daily: {} } });
       useEnergyStore.getState().updateBudget({ monthlyBudgetBs: 10 });
     });
     expect(Notifications.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
@@ -43,6 +44,7 @@ describe('useAlertNotifications', () => {
 
 describe('useAlertNotifications al reabrir la app', () => {
   it('el aviso de presupuesto no se repite en cada apertura dentro del mismo ciclo', async () => {
+    useEnergyStore.setState({ ledger: { meterKWh: 50, cycleStartKWh: 0, daily: {} } });
     useEnergyStore.getState().refreshAlerts();
     const first = await renderHook(() => useAlertNotifications());
     await act(async () => useEnergyStore.getState().updateBudget({ monthlyBudgetBs: 10 }));

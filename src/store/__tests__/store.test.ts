@@ -10,6 +10,7 @@ beforeEach(async () => {
 
 describe('useEnergyStore', () => {
   it('alerta de presupuesto al cambiar el límite', () => {
+    useEnergyStore.setState({ ledger: { meterKWh: 50, cycleStartKWh: 0, daily: {} } });
     useEnergyStore.getState().updateBudget({ monthlyBudgetBs: 10 });
     expect(useEnergyStore.getState().alerts.map((a) => a.type)).toContain('budget_exceeded');
     useEnergyStore.getState().resetCycle();
@@ -17,6 +18,7 @@ describe('useEnergyStore', () => {
   });
 
   it('descartar una alerta la retira', () => {
+    useEnergyStore.setState({ ledger: { meterKWh: 50, cycleStartKWh: 0, daily: {} } });
     useEnergyStore.getState().updateBudget({ monthlyBudgetBs: 10 });
     const id = useEnergyStore.getState().alerts[0].id;
     useEnergyStore.getState().dismissAlert(id);

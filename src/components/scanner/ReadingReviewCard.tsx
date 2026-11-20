@@ -26,7 +26,8 @@ export function ReadingReviewCard({ result, currentMeterKWh, ratePerKWh, saving,
 
   const validation = validateMeterReading(text);
   const value = validation.ok ? validation.value : null;
-  const difference = value === null ? null : value - currentMeterKWh;
+  const isInitialReading = currentMeterKWh <= 0;
+  const difference = value === null || isInitialReading ? null : value - currentMeterKWh;
   const lowConfidence = result?.confidence !== null && result?.confidence !== undefined && result.confidence < LOW_CONFIDENCE_PCT;
 
   const handleConfirm = () => {
@@ -72,7 +73,10 @@ export function ReadingReviewCard({ result, currentMeterKWh, ratePerKWh, saving,
       />
 
       <View style={styles.summary}>
-        <SummaryItem label="Lectura actual en la app" value={formatEnergy(currentMeterKWh, 1)} />
+        <SummaryItem
+          label="Lectura actual en la app"
+          value={isInitialReading ? 'Sin datos' : formatEnergy(currentMeterKWh, 1)}
+        />
         <SummaryItem
           label="Diferencia"
           value={difference === null ? '—' : `${difference >= 0 ? '+' : '−'}${formatEnergy(Math.abs(difference), 1)}`}
@@ -84,7 +88,14 @@ export function ReadingReviewCard({ result, currentMeterKWh, ratePerKWh, saving,
           />
         ) : null}
         {result?.meterSerial ? <SummaryItem label="N.º de serie" value={result.meterSerial} /> : null}
-        <SummaryItem label="Valor a tarifa actual" value={value === null ? '—' : `Bs ${formatNumber(calculateCostBs(value, ratePerKWh))}`} />
+        {isInitialReading ? (
+          <SummaryItem label="Estado de lectura" value="Lectura base inicial" />
+        ) : (
+          <SummaryItem
+            label="Costo del incremento"
+            value={difference !== null && difference > 0 ? `Bs ${formatNumber(calculateCostBs(difference, ratePerKWh))}` : 'Bs 0,00'}
+          />
+        )}
       </View>
 
       <AppText variant="caption" tone="muted">
