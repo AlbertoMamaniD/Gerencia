@@ -9,6 +9,9 @@
 
 export const DEFAULT_OCR_FUNCTION = 'ocr-meter';
 
+const FALLBACK_SUPABASE_URL = 'https://hchigziyarizebvcqwub.supabase.co';
+const FALLBACK_SUPABASE_ANON_KEY = 'sb_publishable_6ZqtKkD9sVigU0jOLit1hg_7WMMhQxi';
+
 /** Acepta solo slugs válidos (letras, números, guiones); si no, usa el valor por defecto. */
 export function normalizeFunctionSlug(value: string | undefined): string {
   const slug = (value ?? '').trim();
@@ -16,9 +19,9 @@ export function normalizeFunctionSlug(value: string | undefined): string {
 }
 
 export const env = {
-  supabaseUrl: (process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').trim().replace(/\/+$/, ''),
-  supabaseAnonKey: (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '').trim(),
-  /** Nombre (slug) de la Edge Function de OCR. Supabase no permite renombrarlo después de crearla. */
+  supabaseUrl: (process.env.EXPO_PUBLIC_SUPABASE_URL || FALLBACK_SUPABASE_URL).trim().replace(/\/+$/, ''),
+  supabaseAnonKey: (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || FALLBACK_SUPABASE_ANON_KEY).trim(),
+  /** Nombre (slug) de la Edge Function de OCR. */
   ocrFunction: normalizeFunctionSlug(process.env.EXPO_PUBLIC_OCR_FUNCTION),
 };
 
