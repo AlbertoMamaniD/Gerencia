@@ -1,4 +1,11 @@
-import { CloudAuthError, getCloudSession } from '../cloud/supabaseAuth';
+import {
+  CloudAuthError,
+  getCloudSession,
+  readStoredSession,
+  signInWithEmail,
+  signOutCloudSession,
+  signUpWithEmail,
+} from '../cloud/supabaseAuth';
 
 const res = (status: number, body: unknown) =>
   ({ ok: status < 300, status, json: () => Promise.resolve(body) }) as unknown as Response;
@@ -18,11 +25,11 @@ function memoryStore(initial: string | null = null) {
 }
 
 const NOW = 1_800_000_000;
-const tokens = (id: string, exp = NOW + 3600) => ({
+const tokens = (id: string, exp = NOW + 3600, email?: string) => ({
   access_token: `jwt-${id}`,
   refresh_token: `rt-${id}`,
   expires_at: exp,
-  user: { id },
+  user: { id, email },
 });
 const opts = (fetchImpl: jest.Mock, store: ReturnType<typeof memoryStore>) => ({
   url: 'https://demo.supabase.co/',
@@ -106,5 +113,39 @@ describe('getCloudSession', () => {
     const s = await getCloudSession(opts(fetchImpl, memoryStore('{no json')));
     expect(s.userId).toBe('u3');
     expect(s.expiresAt).toBeGreaterThan(0);
+  });
+});
+
+describe('signInWithEmail y signUpWithEmail', () => {
+  it('inicia sesión con correo y contraseña exitosamente', async () => {
+    const store = memoryStore();
+    const fetchImpl = jest.fn().mockResolvedValue(res(200, tokens('u-mail', NOW + 3600, 'casa@correo.com')));
+    const s = await signInWithEmail('Casa@correo.com', 'secreto123', opts(fetchImpl, store));
+    expect(s.userId).toBe('u-mail');
+    expect(s.email).toBe('casa@correo.com');
+    expect(JSON.parse(store.peek() ?? '{}').email).toBe('casa@correo.com');
+    expect(fetchImpl.mock.calls[0][0]).toContain('grant_type=password');
+  });
+
+  it('error al iniciar sesión con credenciales inválidas', async () => {
+    const store = memoryStore();
+    const fetchImpl = jest.fn().mockResolvedValue(res(400, { error_description: 'Invalid credentials' }));
+    await expect(signInWithEmail('a@b.com', 'bad', opts(fetchImpl, store))).rejects.toThrow('Invalid credentials');
+  });
+
+  it('registra una cuenta nueva con correo y guarda sesión', async () => {
+    const store = memoryStore();
+    const fetchImpl = jest.fn().mockResolvedValue(res(200, tokens('u-new', NOW + 3600, 'nuevo@correo.com')));
+    const s = await signUpWithEmail('nuevo@correo.com', 'clave123', opts(fetchImpl, store));
+    expect(s.userId).toBe('u-new');
+    expect(s.email).toBe('nuevo@correo.com');
+  });
+
+  it('cierra sesión y borra credenciales', async () => {
+    const store = memoryStore(JSON.stringify({ accessToken: 'a', refreshToken: 'r', expiresAt: NOW + 3600, userId: 'u1' }));
+    const fetchImpl = jest.fn().mockResolvedValue(res(200, {}));
+    await signOutCloudSession(opts(fetchImpl, store));
+    expect(store.remove).toHaveBeenCalled();
+    expect(await readStoredSession(store)).toBeNull();
   });
 });

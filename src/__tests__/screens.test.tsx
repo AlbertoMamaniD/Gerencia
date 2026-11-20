@@ -107,6 +107,14 @@ describe('Ajustes', () => {
     expect(screen.getByText('Tarifa y ciclo guardados.')).toBeOnTheScreen();
   });
 
+  it('muestra la opción de respaldar cuenta y abre el formulario', async () => {
+    await renderWithProviders(<SettingsScreen />);
+    expect(screen.getByText('¿Quieres respaldar tu cuenta entre varios dispositivos?')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByTestId('open-auth-btn'));
+    expect(screen.getByTestId('auth-email-input')).toBeOnTheScreen();
+    expect(screen.getByTestId('auth-password-input')).toBeOnTheScreen();
+  });
+
   it('reiniciar el ciclo pide confirmación', async () => {
     const alertSpy = jest.spyOn(Alert, 'alert');
     await renderWithProviders(<SettingsScreen />);

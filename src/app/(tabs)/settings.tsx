@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, View } from 'react-native';
 import Constants from 'expo-constants';
 import { Screen } from '@/components/layout/Screen';
 import { ScreenHeader } from '@/components/layout/ScreenHeader';
 import {
   AppText,
+  Badge,
   Banner,
   Button,
   Card,
@@ -15,6 +16,13 @@ import {
   TextField,
 } from '@/components/ui';
 import { validateCycleStartDay, validateRate } from '@/domain/validation';
+import {
+  readStoredSession,
+  signInWithEmail,
+  signOutCloudSession,
+  signUpWithEmail,
+} from '@/services/cloud/supabaseAuth';
+import { fetchHouseholdSettingsFromCloud } from '@/services/cloud/cloudSync';
 import { notify, vibrate } from '@/services/notifications';
 import { useEnergyStore } from '@/store/useEnergyStore';
 import { toInputValue } from '@/utils/formatters';
@@ -35,11 +43,27 @@ export default function SettingsScreen() {
   const updateBudget = useEnergyStore((s) => s.updateBudget);
   const setThemePreference = useEnergyStore((s) => s.setThemePreference);
   const resetCycle = useEnergyStore((s) => s.resetCycle);
+  const syncCloudSettings = useEnergyStore((s) => s.syncCloudSettings);
 
   const [rateText, setRateText] = useState(toInputValue(budget.ratePerKWh));
   const [dayText, setDayText] = useState(String(budget.billingCycleStartDay));
   const [showTariffErrors, setShowTariffErrors] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+
+  // Estado de sincronización en la nube / multidispositivo
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [showAuthForm, setShowAuthForm] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void readStoredSession().then((session) => {
+      if (session?.email) setUserEmail(session.email);
+    });
+  }, []);
 
   const rateResult = validateRate(rateText);
   const dayResult = validateCycleStartDay(dayText);
@@ -55,6 +79,58 @@ export default function SettingsScreen() {
     updateBudget({ ratePerKWh: rateResult.value, billingCycleStartDay: dayResult.value });
     setShowTariffErrors(false);
     flash('Tarifa y ciclo guardados.');
+  };
+
+  const handleAuthSubmit = async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      if (authMode === 'login') {
+        const session = await signInWithEmail(authEmail, authPassword);
+        setUserEmail(session.email ?? authEmail.trim().toLowerCase());
+        flash('Sesión iniciada. Tu medidor está sincronizado.');
+      } else {
+        const session = await signUpWithEmail(authEmail, authPassword);
+        setUserEmail(session.email ?? authEmail.trim().toLowerCase());
+        flash('Cuenta creada y sincronizada con éxito.');
+      }
+      setShowAuthForm(false);
+      setAuthPassword('');
+
+      // Sincroniza configuraciones con la nube
+      void syncCloudSettings();
+      const cloud = await fetchHouseholdSettingsFromCloud();
+      if (cloud) {
+        updateBudget({
+          monthlyBudgetBs: cloud.monthlyBudgetBs,
+          ratePerKWh: cloud.ratePerKWh,
+          billingCycleStartDay: cloud.billingCycleStartDay,
+        });
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Error al autenticar.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignOut = () => {
+    Alert.alert(
+      'Cerrar sesión',
+      '¿Deseas desvincular tu cuenta de este celular? Los datos continuarán guardados en este teléfono de forma local.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Cerrar sesión',
+          style: 'destructive',
+          onPress: async () => {
+            await signOutCloudSession();
+            setUserEmail(null);
+            flash('Sesión cerrada.');
+          },
+        },
+      ]
+    );
   };
 
   const confirmResetCycle = () => {
@@ -101,6 +177,132 @@ export default function SettingsScreen() {
             { value: 'dark', label: 'Oscuro', icon: 'weather-night' },
           ]}
         />
+      </Card>
+
+      <Card style={styles.card}>
+        <SectionHeader
+          title="Sincronización en la nube"
+          description="Respalda tus lecturas y sincroniza tu cuenta entre varios dispositivos."
+        />
+
+        {userEmail ? (
+          <View style={styles.syncBox}>
+            <View style={styles.syncStatusRow}>
+              <IconCircle
+                name="account-check-outline"
+                color={colors.success}
+                background={withAlpha(colors.success, 0.15)}
+                size={38}
+              />
+              <View style={styles.syncStatusText}>
+                <View style={styles.syncHeaderRow}>
+                  <AppText variant="bodyStrong">Cuenta vinculada</AppText>
+                  <Badge label="En línea" tone="success" />
+                </View>
+                <AppText variant="small" tone="secondary">
+                  {userEmail}
+                </AppText>
+                <AppText variant="caption" tone="muted">
+                  Tus lecturas y metas se sincronizan automáticamente.
+                </AppText>
+              </View>
+            </View>
+            <Button
+              label="Cerrar sesión"
+              variant="secondary"
+              icon="logout"
+              onPress={handleSignOut}
+              testID="sign-out-btn"
+            />
+          </View>
+        ) : (
+          <View style={styles.group}>
+            <View style={styles.helpBox}>
+              <IconCircle
+                name="cloud-sync-outline"
+                color={colors.primary}
+                background={withAlpha(colors.primary, 0.15)}
+                size={38}
+              />
+              <View style={styles.helpBoxText}>
+                <AppText variant="bodyStrong">¿Quieres respaldar tu cuenta entre varios dispositivos?</AppText>
+                <AppText variant="small" tone="secondary">
+                  Vincula un correo para no perder tus lecturas si cambias de celular o para que tu familia acceda al mismo medidor.
+                </AppText>
+              </View>
+            </View>
+
+            {!showAuthForm ? (
+              <Button
+                label="Vincular cuenta o Iniciar sesión"
+                variant="secondary"
+                icon="account-outline"
+                onPress={() => setShowAuthForm(true)}
+                testID="open-auth-btn"
+              />
+            ) : (
+              <View style={styles.authForm}>
+                <SegmentedControl<'login' | 'signup'>
+                  accessibilityLabel="Modo de autenticación"
+                  value={authMode}
+                  onChange={setAuthMode}
+                  options={[
+                    { value: 'login', label: 'Iniciar sesión' },
+                    { value: 'signup', label: 'Crear cuenta' },
+                  ]}
+                />
+
+                <TextField
+                  label="Correo electrónico"
+                  placeholder="ejemplo@correo.com"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="email-address"
+                  value={authEmail}
+                  onChangeText={setAuthEmail}
+                  testID="auth-email-input"
+                />
+
+                <TextField
+                  label="Contraseña"
+                  placeholder="••••••••"
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={authPassword}
+                  onChangeText={setAuthPassword}
+                  helperText={authMode === 'signup' ? 'Mínimo 6 caracteres.' : undefined}
+                  testID="auth-password-input"
+                />
+
+                {authError ? (
+                  <Banner tone="danger" title={authError} onDismiss={() => setAuthError(null)} />
+                ) : null}
+
+                <View style={styles.authButtonsRow}>
+                  <Button
+                    label={authMode === 'login' ? 'Entrar y sincronizar' : 'Crear y sincronizar'}
+                    variant="primary"
+                    icon={authMode === 'login' ? 'login' : 'account-plus-outline'}
+                    onPress={() => void handleAuthSubmit()}
+                    loading={authLoading}
+                    disabled={!authEmail.trim() || authPassword.length < 6 || authLoading}
+                    style={styles.flexButton}
+                    testID="submit-auth-btn"
+                  />
+                  <Button
+                    label="Cancelar"
+                    variant="ghost"
+                    onPress={() => {
+                      setShowAuthForm(false);
+                      setAuthError(null);
+                    }}
+                  />
+                </View>
+              </View>
+            )}
+          </View>
+        )}
       </Card>
 
       <Card style={styles.card}>
@@ -204,6 +406,9 @@ const useStyles = makeStyles(({ colors }) => ({
   card: {
     gap: spacing.xl,
   },
+  group: {
+    gap: spacing.md,
+  },
   sectionBlock: {
     gap: spacing.md,
   },
@@ -230,5 +435,39 @@ const useStyles = makeStyles(({ colors }) => ({
   helpBoxText: {
     flex: 1,
     gap: spacing.xxs,
+  },
+  syncBox: {
+    gap: spacing.md,
+  },
+  syncStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    backgroundColor: withAlpha(colors.success, 0.08),
+    borderWidth: 1,
+    borderColor: withAlpha(colors.success, 0.22),
+    padding: spacing.md,
+    borderRadius: radius.md,
+  },
+  syncStatusText: {
+    flex: 1,
+    gap: spacing.xxs,
+  },
+  syncHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  authForm: {
+    gap: spacing.md,
+    marginTop: spacing.xs,
+  },
+  authButtonsRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    alignItems: 'center',
+  },
+  flexButton: {
+    flex: 1,
   },
 }));
