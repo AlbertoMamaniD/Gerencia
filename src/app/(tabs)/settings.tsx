@@ -103,7 +103,15 @@ export default function SettingsScreen() {
         });
       }
     } catch (err) {
-      if (err instanceof Error && err.message.includes('cancelado')) {
+      // En Expo Go el browser se cierra después de que el deep link es capturado,
+      // así que el flujo se "cancela" a nivel de WebBrowser pero la sesión
+      // pudo haber sido guardada por auth/callback. Verificamos.
+      if (err instanceof Error && (err.message.includes('cancelado') || err.message.includes('cancel'))) {
+        const saved = await readStoredSession();
+        if (saved) {
+          if (saved.email) setUserEmail(saved.email);
+          flash('Sesión iniciada con Google. Tu medidor está sincronizado.');
+        }
         return;
       }
       setAuthError(err instanceof Error ? err.message : 'Error al conectar con Google.');
