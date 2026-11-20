@@ -54,3 +54,7 @@ dist-web/
 
 # supabase cli temp
 supabase/.temp/
+
+# Google OAuth secrets
+client_secret*.json
+

@@ -19,6 +19,7 @@ import { validateCycleStartDay, validateRate } from '@/domain/validation';
 import {
   readStoredSession,
   signInWithEmail,
+  signInWithGoogle,
   signOutCloudSession,
   signUpWithEmail,
 } from '@/services/cloud/supabaseAuth';
@@ -79,6 +80,36 @@ export default function SettingsScreen() {
     updateBudget({ ratePerKWh: rateResult.value, billingCycleStartDay: dayResult.value });
     setShowTariffErrors(false);
     flash('Tarifa y ciclo guardados.');
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const session = await signInWithGoogle();
+      if (session.email) {
+        setUserEmail(session.email);
+      }
+      flash('Sesión iniciada con Google. Tu medidor está sincronizado.');
+      setShowAuthForm(false);
+
+      void syncCloudSettings();
+      const cloud = await fetchHouseholdSettingsFromCloud();
+      if (cloud) {
+        updateBudget({
+          monthlyBudgetBs: cloud.monthlyBudgetBs,
+          ratePerKWh: cloud.ratePerKWh,
+          billingCycleStartDay: cloud.billingCycleStartDay,
+        });
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('cancelado')) {
+        return;
+      }
+      setAuthError(err instanceof Error ? err.message : 'Error al conectar con Google.');
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
   const handleAuthSubmit = async () => {
@@ -227,16 +258,26 @@ export default function SettingsScreen() {
               <View style={styles.helpBoxText}>
                 <AppText variant="bodyStrong">¿Quieres respaldar tu cuenta entre varios dispositivos?</AppText>
                 <AppText variant="small" tone="secondary">
-                  Vincula un correo para no perder tus lecturas si cambias de celular o para que tu familia acceda al mismo medidor.
+                  Inicia sesión en 1 toque con Google para no perder tus lecturas y sincronizar tu medidor con tu familia.
                 </AppText>
               </View>
             </View>
 
+            <Button
+              label="Continuar con Google"
+              icon="google"
+              variant="primary"
+              onPress={() => void handleGoogleSignIn()}
+              loading={authLoading}
+              disabled={authLoading}
+              testID="google-signin-btn"
+            />
+
             {!showAuthForm ? (
               <Button
-                label="Vincular cuenta o Iniciar sesión"
-                variant="secondary"
-                icon="account-outline"
+                label="O usar correo y contraseña"
+                variant="ghost"
+                icon="email-outline"
                 onPress={() => setShowAuthForm(true)}
                 testID="open-auth-btn"
               />

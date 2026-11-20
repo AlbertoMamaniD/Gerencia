@@ -1,16 +1,19 @@
 /**
- * Sesión de autenticación de Supabase (Anónima o con Correo por usuario).
+ * Sesión de autenticación de Supabase (Anónima, Google OAuth o Correo).
  *
  * - Por defecto, cada teléfono obtiene su propio usuario anónimo sin requerir registro.
- * - Opcionalmente, el usuario puede vincular/iniciar sesión con su correo para sincronizar
- *   y respaldar sus datos entre varios dispositivos.
+ * - Con "Continuar con Google", el usuario inicia sesión con 1 solo toque.
  * - Los tokens se guardan cifrados (SecureStore en móvil, AsyncStorage en web).
  */
 
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Linking from 'expo-linking';
 import * as SecureStore from 'expo-secure-store';
+import * as WebBrowser from 'expo-web-browser';
 import { env } from '@/config/env';
+
+void WebBrowser.maybeCompleteAuthSession();
 
 export interface CloudSession {
   accessToken: string;
@@ -60,6 +63,11 @@ export interface AuthOptions {
   fetchImpl?: typeof fetch;
   store?: SessionStore;
   nowSeconds?: () => number;
+}
+
+export interface GoogleAuthOptions extends AuthOptions {
+  redirectUrl?: string;
+  openAuthSession?: (url: string, redirectUrl: string) => Promise<{ type: string; url?: string }>;
 }
 
 function parseSession(raw: unknown): CloudSession | null {
@@ -168,7 +176,90 @@ async function resolveSession(options: AuthOptions): Promise<CloudSession> {
   throw new CloudAuthError(`No se pudo iniciar sesión en la nube (error ${response.status}).`, 'server');
 }
 
-/** Inicia sesión con correo y contraseña para vincular o restaurar cuenta en otro dispositivo. */
+export function getAuthRedirectUrl(custom?: string): string {
+  if (custom) return custom;
+  try {
+    return Linking.createURL('auth/callback');
+  } catch {
+    return 'ahorratech://auth/callback';
+  }
+}
+
+/** Inicia sesión con Google en 1 solo toque abriendo la ventana del sistema. */
+export async function signInWithGoogle(options: GoogleAuthOptions = {}): Promise<CloudSession> {
+  const url = (options.url ?? env.supabaseUrl).replace(/\/+$/, '');
+  const anonKey = options.anonKey ?? env.supabaseAnonKey;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const store = options.store ?? defaultStore;
+
+  if (!url || !anonKey) {
+    throw new CloudAuthError('Los servicios en la nube no están configurados.', 'not_configured');
+  }
+
+  const redirectUrl = getAuthRedirectUrl(options.redirectUrl);
+  const authUrl = `${url}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirectUrl)}`;
+
+  const openSession = options.openAuthSession ?? ((u: string, r: string) => WebBrowser.openAuthSessionAsync(u, r));
+  const result = await openSession(authUrl, redirectUrl);
+
+  if (result.type !== 'success' || !result.url) {
+    throw new CloudAuthError('Inicio de sesión cancelado.', 'server');
+  }
+
+  const resultUrl = result.url;
+  const hashIdx = resultUrl.indexOf('#');
+  const queryIdx = resultUrl.indexOf('?');
+  const rawParams = hashIdx !== -1 ? resultUrl.slice(hashIdx + 1) : queryIdx !== -1 ? resultUrl.slice(queryIdx + 1) : '';
+  const params = new URLSearchParams(rawParams);
+
+  const accessToken = params.get('access_token');
+  const refreshToken = params.get('refresh_token');
+  const expiresIn = params.get('expires_in');
+  const code = params.get('code');
+
+  if (code && !accessToken) {
+    const { response, data } = await authRequest(
+      'token?grant_type=pkce',
+      { auth_code: code },
+      { url, anonKey, fetchImpl }
+    );
+    if (response.ok) {
+      const session = parseSession(data);
+      if (session) {
+        await store.set(JSON.stringify(session));
+        return session;
+      }
+    }
+  }
+
+  if (!accessToken || !refreshToken) {
+    throw new CloudAuthError('No se recibieron credenciales de Google.', 'server');
+  }
+
+  let userId = `google-${Date.now()}`;
+  let email: string | null = null;
+  try {
+    const userRes = await fetchImpl(`${url}/auth/v1/user`, {
+      headers: { apikey: anonKey, Authorization: `Bearer ${accessToken}` },
+    });
+    if (userRes.ok) {
+      const userData = (await userRes.json()) as { id?: string; email?: string } | null;
+      if (userData?.id) userId = userData.id;
+      if (userData?.email) email = userData.email;
+    }
+  } catch {
+    // Si la llamada falla, continuamos con los datos del token
+  }
+
+  const expiresAt = Math.floor(Date.now() / 1000) + (expiresIn ? Number(expiresIn) : 3600);
+  const session: CloudSession = { accessToken, refreshToken, userId, expiresAt };
+  if (email) session.email = email;
+
+  await store.set(JSON.stringify(session));
+  return session;
+}
+
+/** Inicia sesión con correo y contraseña. */
 export async function signInWithEmail(
   email: string,
   pass: string,
@@ -205,7 +296,7 @@ export async function signInWithEmail(
   return session;
 }
 
-/** Registra una nueva cuenta con correo y contraseña para sincronizar varios celulares. */
+/** Registra una nueva cuenta con correo y contraseña. */
 export async function signUpWithEmail(
   email: string,
   pass: string,

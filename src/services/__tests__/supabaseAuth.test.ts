@@ -3,6 +3,7 @@ import {
   getCloudSession,
   readStoredSession,
   signInWithEmail,
+  signInWithGoogle,
   signOutCloudSession,
   signUpWithEmail,
 } from '../cloud/supabaseAuth';
@@ -147,5 +148,33 @@ describe('signInWithEmail y signUpWithEmail', () => {
     await signOutCloudSession(opts(fetchImpl, store));
     expect(store.remove).toHaveBeenCalled();
     expect(await readStoredSession(store)).toBeNull();
+  });
+
+  it('inicia sesión con Google procesando la URL de callback', async () => {
+    const store = memoryStore();
+    const fetchImpl = jest.fn().mockResolvedValue(res(200, { id: 'u-google', email: 'google@gmail.com' }));
+    const openAuthSession = jest.fn().mockResolvedValue({
+      type: 'success',
+      url: 'ahorratech://auth/callback#access_token=jwt-g&refresh_token=rt-g&expires_in=3600',
+    });
+    const s = await signInWithGoogle({
+      ...opts(fetchImpl, store),
+      openAuthSession,
+    });
+    expect(s.userId).toBe('u-google');
+    expect(s.email).toBe('google@gmail.com');
+    expect(JSON.parse(store.peek() ?? '{}').email).toBe('google@gmail.com');
+  });
+
+  it('cancela el flujo de Google si el usuario cierra el navegador', async () => {
+    const store = memoryStore();
+    const fetchImpl = jest.fn();
+    const openAuthSession = jest.fn().mockResolvedValue({ type: 'dismiss' });
+    await expect(
+      signInWithGoogle({
+        ...opts(fetchImpl, store),
+        openAuthSession,
+      })
+    ).rejects.toThrow('Inicio de sesión cancelado.');
   });
 });
