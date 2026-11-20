@@ -8,6 +8,7 @@
 
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Linking from 'expo-linking';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { env } from '@/config/env';
@@ -176,16 +177,18 @@ async function resolveSession(options: AuthOptions): Promise<CloudSession> {
 }
 
 /**
- * Siempre usa el scheme nativo de la app.
- * - Build de producción / desarrollo: "ahorratech://auth/callback"
- * - Expo Go: Expo intercepta "ahorratech://" y lo mapea a "exp+ahorratech://"
- *   (Expo Go registra el slug del proyecto como URL handler alternativo)
- * NO usamos Linking.createURL() porque en Expo Go devuelve exp://IP:PUERTO
- * que Supabase no puede registrar como redirect seguro (IP cambia).
+ * URL de redirección para OAuth:
+ * - En Expo Go genera: `exp://.../--/auth/callback`
+ * - En build de producción genera: `ahorratech://auth/callback`
+ * - Si Linking falla (como en tests de Jest), recurre a `ahorratech://auth/callback`
  */
 export function getAuthRedirectUrl(custom?: string): string {
   if (custom) return custom;
-  return 'ahorratech://auth/callback';
+  try {
+    return Linking.createURL('auth/callback');
+  } catch {
+    return 'ahorratech://auth/callback';
+  }
 }
 
 /** Inicia sesión con Google en 1 solo toque abriendo la ventana del sistema. */
