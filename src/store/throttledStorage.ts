@@ -1,6 +1,6 @@
 /**
  * Almacenamiento con escritura agrupada (throttle) sobre AsyncStorage.
- * La telemetría actualiza el estado cada 2 s; sin esto se escribiría a disco en cada lectura.
+ * Agrupa escrituras a disco para optimizar el rendimiento y proteger la memoria flash.
  * `flushStorage()` se llama al pasar la app a segundo plano para no perder datos.
  */
 

@@ -101,57 +101,28 @@ El backend utiliza Supabase PostgreSQL y Supabase Storage:
 - **Bucket Storage:** `meter-photos` (Bucket privado con RLS para almacenar las fotografías de las calibraciones de los medidores).
 - **Tabla de Configuración del Hogar (Cloud Sync):** `public.household_settings` (Guarda automáticamente el presupuesto en Bs, tarifa por kWh, día de cobro y potencia de corte para restaurar en caso de cambio o formateo de celular).
 - **Tabla de Auditoría:** `public.meter_scans` (Registra la fecha, foto URL, kWh leídos por IA, kWh del hardware y diferencia).
-- **Tablas de Tarifas y Telemetría:** `tariff_plans` (SETAR, CRE, DELAPAZ, ELFEC), `telemetry_readings`, `daily_energy_aggregates`.
+- **Tablas de Tarifas y Consumo:** `tariff_plans` (SETAR, CRE, DELAPAZ, ELFEC), `daily_energy_aggregates`.
 
 Si necesitas reiniciar o verificar el esquema SQL completo, el archivo maestro se encuentra en [`supabase/schema.sql`](file:///c:/GERENCIA/supabase/schema.sql). Incluye todas las tablas, buckets de Storage y políticas RLS seguras.
 
 ---
 
-## 🔌 5. Conexión con Hardware (ESP32 + PZEM-004T)
+## 📸 5. Escáner Óptico de Medidor (OCR con IA Gemini 3.5 Flash)
 
-La aplicación cuenta con dos modos de funcionamiento que se gestionan desde la pestaña **Ajustes**:
+La pestaña **Escanear** permite fotografiar el medidor de luz de tu domicilio para registrar la lectura acumulada:
 
-1. **Modo Simulación:**
-   - Si no tienes el circuito físico conectado, la aplicación genera fluctuaciones y consumos realistas de una vivienda en Bolivia a 220V / 50Hz.
-2. **Modo Hardware Real:**
-   - Conecta tu ESP32 al Wi-Fi de tu casa o al punto de acceso local.
-   - El microcontrolador expone un servidor HTTP con la ruta:
-     ```http
-     GET http://<IP_ESP32>/api/telemetry
-     ```
-     Respuesta JSON:
-     ```json
-     {
-       "voltage": 221.4,
-       "current": 3.25,
-       "power": 712.0,
-       "energy": 84.60,
-       "frequency": 50.1,
-       "powerFactor": 0.98,
-       "timestamp": 1729864200000
-     }
-     ```
-   - En la pestaña **Ajustes** de la app, ingresa la IP del ESP32 (por ejemplo `192.168.0.50`) y presiona **Guardar Parámetros Técnicos**. La app comenzará a leer los datos cada 2 segundos.
-
----
-
-## 📸 6. Escáner Óptico de Medidor (OCR con IA Gemini 3.5 Flash)
-
-La pestaña **Escáner** permite fotografiar el medidor de luz de tu domicilio para sincronizar la lectura acumulada:
-
-1. Presiona **Tomar Foto** o **Galería**.
+1. Presiona **Tomar foto** o **Galería** (o **Ingresar lectura a mano**).
 2. **Filtro estricto anti-fraude:**
-   - Si fotografías un objeto cualquiera (un pie, una media, ropa, piso o pantalla en negro), la IA **rechaza la foto de inmediato** y muestra una alerta:
-     > *"No se detectó un medidor eléctrico en la imagen. Por favor enfoca el display de tu medidor de luz."*
-   - No se generan números ficticios.
-3. Si la foto contiene un display de medidor eléctrico real (digital o analógico de disco):
+   - Si fotografías un objeto cualquiera (un pie, ropa, piso o pantalla en negro), la IA **rechaza la foto de inmediato** y muestra una advertencia.
+   - No se generan lecturas ficticias.
+3. Si la foto contiene un display de medidor eléctrico real (digital o electromecánico):
    - La IA extrae los **kWh acumulados** y el **número de serie**.
-   - Muestra la tarjeta de confirmación con el cálculo de costo en Bolivianos (`Bs`).
-   - Al presionar **Sincronizar y Calibrar en Nube**, sube la fotografía a Supabase Storage y calibra los acumuladores del sistema.
+   - Muestra la tarjeta de confirmación para que el usuario pueda verificar y editar antes de guardar.
+   - Al confirmar, calibra la lectura en el teléfono y respalda la fotografía en Supabase Storage si está configurado.
 
 ---
 
-## 🛠️ 7. Solución de Problemas Frecuentes (Troubleshooting)
+## 🛠️ 6. Solución de Problemas Frecuentes (Troubleshooting)
 
 ### Error: "Something went wrong / java.io.IOException: Failed to download remote update"
 - **Causa:** Tu celular intentó conectarse a una IP virtual (como la de WSL o loopback `127.0.0.1`) en lugar de tu IP Wi-Fi física.

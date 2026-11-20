@@ -18,7 +18,7 @@ export function useProjection(): FinancialProjection {
   return useMemo(
     () =>
       calculateFinancialProjection({
-        cycleEnergyKWh: getCycleEnergyKWh({ meterKWh, cycleStartKWh, sensorKWh: null, daily: {} }),
+        cycleEnergyKWh: getCycleEnergyKWh({ meterKWh, cycleStartKWh, daily: {} }),
         ratePerKWh: budget.ratePerKWh,
         monthlyBudgetBs: budget.monthlyBudgetBs,
         cycleStartDay: budget.billingCycleStartDay,

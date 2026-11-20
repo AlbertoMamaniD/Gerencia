@@ -1,15 +1,12 @@
 /**
- * Motor de alertas: evalúa las condiciones (sobrecarga, presupuesto) y reconcilia
- * la lista activa conservando ids, sin repetir alertas que el usuario ya descartó
- * mientras la condición siga vigente.
+ * Motor de alertas: evalúa condiciones presupuestarias y reconcilia la lista activa
+ * sin repetir alertas que el usuario ya descartó mientras la condición siga vigente.
  */
 
-import { formatCurrency, formatPower } from '@/utils/formatters';
+import { formatCurrency } from '@/utils/formatters';
 import { ActiveAlert, AlertSeverity, AlertType } from './types';
 
 export interface AlertConditionInput {
-  powerW: number;
-  maxPowerW: number;
   consumedPct: number;
   warningThresholdPct: number;
   monthlyBudgetBs: number;
@@ -24,16 +21,6 @@ export interface AlertCondition {
 
 export function evaluateAlertConditions(input: AlertConditionInput): AlertCondition[] {
   const conditions: AlertCondition[] = [];
-
-  if (input.maxPowerW > 0 && input.powerW > input.maxPowerW) {
-    conditions.push({
-      type: 'overload',
-      severity: 'critical',
-      title: 'Sobrecarga eléctrica',
-      // Sin valores en vivo: el texto no cambia cada 2 s (los lectores de pantalla no lo repiten).
-      message: `La potencia superó tu límite de ${formatPower(input.maxPowerW)}. Desconecta algún equipo para evitar que salte la térmica.`,
-    });
-  }
 
   if (input.monthlyBudgetBs > 0) {
     if (input.consumedPct >= 100) {
@@ -85,7 +72,6 @@ export function reconcileAlerts(
       added.push(alert);
       return alert;
     })
-    // Primero las críticas.
     .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'critical' ? -1 : 1));
 
   return { alerts, dismissed: stillDismissed, added };
@@ -104,16 +90,13 @@ export interface NotificationRecord {
 
 /**
  * Decide si una alerta nueva merece notificación del sistema:
- * - sobrecarga: como máximo una vez cada `overloadCooldownMs`;
  * - presupuesto: una sola vez por ciclo de facturación.
  */
 export function shouldNotifyAlert(
-  alert: ActiveAlert,
+  _alert: ActiveAlert,
   last: NotificationRecord | undefined,
-  cycleKey: string | null,
-  overloadCooldownMs: number
+  cycleKey: string | null
 ): boolean {
   if (!last) return true;
-  if (alert.type === 'overload') return alert.timestamp - last.at >= overloadCooldownMs;
   return last.cycleKey !== cycleKey;
 }

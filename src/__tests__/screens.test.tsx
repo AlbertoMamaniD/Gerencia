@@ -35,14 +35,6 @@ describe('Inicio', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Cerrar aviso: Presupuesto agotado' }));
     expect(screen.queryByText('Presupuesto agotado')).toBeNull();
   });
-
-  it('avisa si el sensor no responde', async () => {
-    useEnergyStore.setState({ connection: { mode: 'hardware', host: '1.2.3.4', pollingIntervalMs: 2000 } });
-    useEnergyStore.getState().reportConnectionError('El sensor no respondió en 3 s.');
-    await renderWithProviders(<DashboardScreen />, 'dark');
-    expect(screen.getByText('Sin conexión con el medidor')).toBeOnTheScreen();
-    expect(screen.getByText('Sin conexión')).toBeOnTheScreen();
-  });
 });
 
 describe('Presupuesto', () => {
@@ -58,10 +50,9 @@ describe('Presupuesto', () => {
 
     await fireEvent.press(screen.getByRole('radio', { name: '300 bolivianos' }));
     await fireEvent.press(screen.getByRole('radio', { name: '90%' }));
-    await fireEvent.changeText(screen.getByTestId('power-input'), '4000');
     await fireEvent.press(screen.getByTestId('save-limits'));
 
-    expect(useEnergyStore.getState().budget).toMatchObject({ monthlyBudgetBs: 300, warningThresholdPct: 90, maxPowerThresholdW: 4000 });
+    expect(useEnergyStore.getState().budget).toMatchObject({ monthlyBudgetBs: 300, warningThresholdPct: 90 });
     expect(screen.getByText('Cambios guardados')).toBeOnTheScreen();
   });
 });
@@ -114,31 +105,6 @@ describe('Ajustes', () => {
     await fireEvent.press(screen.getByTestId('save-tariff'));
     expect(useEnergyStore.getState().budget).toMatchObject({ ratePerKWh: 0.92, billingCycleStartDay: 15 });
     expect(screen.getByText('Tarifa y ciclo guardados.')).toBeOnTheScreen();
-  });
-
-  it('pide confirmación antes de borrar los datos de demostración', async () => {
-    const alertSpy = jest.spyOn(Alert, 'alert');
-    await renderWithProviders(<SettingsScreen />);
-    await fireEvent.press(screen.getByRole('radio', { name: 'Sensor Wi-Fi' }));
-    expect(alertSpy).toHaveBeenCalled();
-    expect(useEnergyStore.getState().connection.mode).toBe('simulation');
-
-    const buttons = alertSpy.mock.calls[0][2] ?? [];
-    buttons.find((b) => b.text === 'Continuar')?.onPress?.();
-    expect(useEnergyStore.getState().connection.mode).toBe('hardware');
-    expect(useEnergyStore.getState().hasDemoData).toBe(false);
-  });
-
-  it('valida la IP del sensor antes de guardarla', async () => {
-    useEnergyStore.setState({ hasDemoData: false, connection: { mode: 'hardware', host: '192.168.4.1', pollingIntervalMs: 2000 } });
-    await renderWithProviders(<SettingsScreen />);
-    await fireEvent.changeText(screen.getByTestId('host-input'), '192.168.4');
-    await fireEvent.press(screen.getByRole('button', { name: 'Guardar dirección' }));
-    expect(screen.getByText('La IP debe tener 4 números separados por puntos (ej. 192.168.4.1).')).toBeOnTheScreen();
-
-    await fireEvent.changeText(screen.getByTestId('host-input'), 'http://10.0.0.7/');
-    await fireEvent.press(screen.getByRole('button', { name: 'Guardar dirección' }));
-    expect(useEnergyStore.getState().connection.host).toBe('10.0.0.7');
   });
 
   it('reiniciar el ciclo pide confirmación', async () => {

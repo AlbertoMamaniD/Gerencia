@@ -1,5 +1,4 @@
 import { fireEvent, screen } from '@testing-library/react-native';
-import { CollapsibleTechnicalDetails } from '@/components/dashboard/CollapsibleTechnicalDetails';
 import { EnergySavingCard } from '@/components/dashboard/EnergySavingCard';
 import { MeterActionCard } from '@/components/dashboard/MeterActionCard';
 import { renderWithProviders } from '@/test-utils/render';
@@ -27,37 +26,6 @@ describe('MeterActionCard (MVP)', () => {
 
     expect(screen.getByText('Sin datos')).toBeOnTheScreen();
     expect(screen.getByText('Foto pendiente')).toBeOnTheScreen();
-  });
-});
-
-describe('CollapsibleTechnicalDetails (MVP)', () => {
-  const dummyProps = {
-    reading: null,
-    powerHistory: [],
-    meterKWh: 100,
-    cycleKWh: 50,
-    maxPowerW: 3000,
-    lastSyncTime: null,
-  };
-
-  it('inicia colapsado sin saturar de datos técnicos', async () => {
-    await renderWithProviders(<CollapsibleTechnicalDetails {...dummyProps} />);
-
-    expect(screen.getByText('Mediciones Técnicas')).toBeOnTheScreen();
-    expect(
-      screen.getByText('Toca para ver voltios, amperios y potencia en tiempo real')
-    ).toBeOnTheScreen();
-    // La grilla técnica no está visible
-    expect(screen.queryByTestId('telemetry-grid')).toBeNull();
-  });
-
-  it('se expande al tocar el gatillo para mostrar sensores a demanda', async () => {
-    await renderWithProviders(<CollapsibleTechnicalDetails {...dummyProps} />);
-
-    await fireEvent.press(screen.getByTestId('toggle-technical-details'));
-    expect(
-      screen.getByText('Tensión (V), corriente (A) y potencia instantánea (W)')
-    ).toBeOnTheScreen();
   });
 });
 

@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
-import { ConnectionPill } from '@/components/layout/ConnectionPill';
 import { Screen } from '@/components/layout/Screen';
 import { ScreenHeader } from '@/components/layout/ScreenHeader';
-import { AppText, Badge, Banner, Button, Card, Chip, Icon, SectionHeader, TextField } from '@/components/ui';
+import { AppText, Banner, Button, Card, Chip, Icon, SectionHeader, TextField } from '@/components/ui';
 import { budgetBsToKWh, roundTo } from '@/domain/billing';
-import { validateBudget, validateMaxPower } from '@/domain/validation';
+import { validateBudget } from '@/domain/validation';
 import { vibrate } from '@/services/notifications';
 import { useEnergyStore } from '@/store/useEnergyStore';
 import { formatCurrency, formatNumber, toInputValue } from '@/utils/formatters';
@@ -13,11 +12,6 @@ import { makeStyles, spacing, useTheme, withAlpha } from '@/theme';
 
 const BUDGET_PRESETS = [100, 150, 200, 300, 500];
 const WARNING_OPTIONS = [70, 75, 80, 85, 90];
-const POWER_PRESETS = [
-  { watts: 2200, label: 'Básico (2.200 W)' },
-  { watts: 3500, label: 'Estándar (3.500 W)' },
-  { watts: 5500, label: 'Intensivo (5.500 W)' },
-];
 
 export default function LimitsScreen() {
   const styles = useStyles();
@@ -27,7 +21,6 @@ export default function LimitsScreen() {
 
   const [budgetText, setBudgetText] = useState(toInputValue(budget.monthlyBudgetBs));
   const [warningPct, setWarningPct] = useState(budget.warningThresholdPct);
-  const [powerText, setPowerText] = useState(toInputValue(budget.maxPowerThresholdW, 0));
   const [showErrors, setShowErrors] = useState(false);
   const [saved, setSaved] = useState(false);
 
@@ -38,23 +31,20 @@ export default function LimitsScreen() {
   }, [saved]);
 
   const budgetResult = validateBudget(budgetText);
-  const powerResult = validateMaxPower(powerText);
   const budgetValue = budgetResult.ok ? budgetResult.value : null;
-  const powerValue = powerResult.ok ? powerResult.value : null;
   const isDignidadTarget = budgetValue !== null && budgetBsToKWh(budgetValue, budget.ratePerKWh) <= 70;
 
   const isDirty =
     budgetValue !== budget.monthlyBudgetBs ||
-    warningPct !== budget.warningThresholdPct ||
-    powerValue !== budget.maxPowerThresholdW;
+    warningPct !== budget.warningThresholdPct;
 
   const handleSave = () => {
     setShowErrors(true);
-    if (budgetValue === null || powerValue === null) {
+    if (budgetValue === null) {
       vibrate('warning');
       return;
     }
-    updateBudget({ monthlyBudgetBs: budgetValue, warningThresholdPct: warningPct, maxPowerThresholdW: powerValue });
+    updateBudget({ monthlyBudgetBs: budgetValue, warningThresholdPct: warningPct });
     vibrate('success');
     setShowErrors(false);
     setSaved(true);
@@ -63,7 +53,7 @@ export default function LimitsScreen() {
   return (
     <Screen
       testID="limits-screen"
-      header={<ScreenHeader title="Presupuesto" subtitle="Control de gasto y alertas" trailing={<ConnectionPill />} />}
+      header={<ScreenHeader title="Presupuesto" subtitle="Control de gasto y alertas" />}
       footer={
         <Button
           label={isDirty ? 'Guardar cambios' : 'Sin cambios'}
@@ -153,45 +143,6 @@ export default function LimitsScreen() {
             ? `Te avisaremos automáticamente al alcanzar ${formatCurrency((budgetValue * warningPct) / 100)} gastados en el mes.`
             : 'Ingresa un presupuesto válido para ver el momento del aviso.'}
         </AppText>
-      </Card>
-
-      <Card style={styles.card}>
-        <SectionHeader
-          title="Protección contra cortes de luz"
-          description="Te avisa si enciendes demasiados aparatos a la vez, antes de que salte la palanca eléctrica."
-          trailing={<Badge label="Opcional" tone="neutral" />}
-        />
-        <View style={styles.chips} accessibilityRole="radiogroup" accessibilityLabel="Perfiles de potencia sugeridos">
-          {POWER_PRESETS.map((preset) => (
-            <Chip
-              key={preset.watts}
-              label={preset.label}
-              accessibilityLabel={preset.label}
-              selected={powerValue === preset.watts}
-              onPress={() => setPowerText(String(preset.watts))}
-            />
-          ))}
-        </View>
-        <TextField
-          label="Límite en Watts"
-          suffix="W"
-          keyboardType="number-pad"
-          inputMode="numeric"
-          value={powerText}
-          onChangeText={setPowerText}
-          onBlur={() => setShowErrors(true)}
-          error={showErrors && !powerResult.ok ? powerResult.error : null}
-          helperText={
-            powerValue !== null
-              ? powerValue <= 2500
-                ? 'Ideal para departamentos pequeños o consumo básico (luces, TV y heladera).'
-                : powerValue <= 4000
-                  ? 'Recomendado para casas con ducha eléctrica o aire acondicionado.'
-                  : 'Para casas grandes, múltiples aires acondicionados o talleres.'
-              : undefined
-          }
-          testID="power-input"
-        />
       </Card>
     </Screen>
   );

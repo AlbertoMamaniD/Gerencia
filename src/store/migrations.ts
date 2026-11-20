@@ -1,21 +1,17 @@
 /**
- * Migración del estado guardado por versiones anteriores de la app (v1.0, sin versión),
- * para que los usuarios conserven su presupuesto, IP y calibraciones.
+ * Migración del estado guardado por versiones anteriores de la app,
+ * para que los usuarios conserven su presupuesto, lecturas y calibraciones.
  */
 
-import { AlertType, BudgetConfig, ConnectionConfig, MeterCaptureRecord } from '@/domain/types';
+import { AlertType, BudgetConfig, MeterCaptureRecord } from '@/domain/types';
 import { createDemoDaily, MeterLedger } from '@/domain/meter';
-import { SIMULATION_START_KWH } from '@/services/telemetry/simulator';
 import type { ThemePreference } from '@/theme/ThemeProvider';
 
 export interface PersistedState {
   budget: BudgetConfig;
-  connection: ConnectionConfig;
   ledger: MeterLedger;
   captures: MeterCaptureRecord[];
   themePreference: ThemePreference;
-  /** El libro contiene datos de demostración del modo simulación. */
-  hasDemoData: boolean;
   /** Fecha (YYYY-MM-DD) de inicio del ciclo vigente; al cambiar, el ciclo se reinicia solo. */
   cycleKey: string | null;
   /** Alertas que el usuario cerró (se recuerdan entre aperturas de la app). */
@@ -29,7 +25,7 @@ export interface AlertNotificationRecord {
   cycleKey: string | null;
 }
 
-export const STORE_VERSION = 4;
+export const STORE_VERSION = 5;
 export const MAX_CAPTURES = 50;
 
 export const DEFAULT_BUDGET: BudgetConfig = {
@@ -37,28 +33,22 @@ export const DEFAULT_BUDGET: BudgetConfig = {
   monthlyBudgetBs: 180,
   billingCycleStartDay: 1,
   warningThresholdPct: 80,
-  maxPowerThresholdW: 3500,
 };
 
-export const DEFAULT_CONNECTION: ConnectionConfig = {
-  mode: 'simulation',
-  host: '192.168.4.1',
-  pollingIntervalMs: 2000,
-};
+export const DEMO_START_KWH = 12450.8;
+export const DEMO_CYCLE_START_KWH = 12365.8;
 
 /** Libro de demostración: ~85 kWh consumidos en el ciclo y 6 días de historial. */
 export function createDemoLedger(now: Date = new Date()): MeterLedger {
-  return { meterKWh: SIMULATION_START_KWH, sensorKWh: null, cycleStartKWh: 0, daily: createDemoDaily(now) };
+  return { meterKWh: DEMO_START_KWH, cycleStartKWh: DEMO_CYCLE_START_KWH, daily: createDemoDaily(now) };
 }
 
 export function createInitialPersistedState(now: Date = new Date()): PersistedState {
   return {
     budget: DEFAULT_BUDGET,
-    connection: DEFAULT_CONNECTION,
     ledger: createDemoLedger(now),
     captures: [],
     themePreference: 'system',
-    hasDemoData: true,
     cycleKey: null,
     dismissedAlertTypes: [],
     alertNotifications: {},
@@ -88,24 +78,29 @@ function migrateLegacyCapture(raw: unknown): MeterCaptureRecord | null {
   };
 }
 
-/** Convierte el estado v1.0 (budgetConfig / connection.ipAddress / meterCaptures) al formato actual. */
+/** Convierte el estado guardado al formato actual sin IoT. */
 export function migratePersistedState(persisted: unknown, version: number, now: Date = new Date()): PersistedState {
   const base = createInitialPersistedState(now);
   if (!persisted || typeof persisted !== 'object') return base;
   const old = persisted as Record<string, unknown>;
 
-  // v3 tiene el mismo formato; v4 solo agrega campos con valores por defecto.
-  if (version >= 3) {
+  if (version >= 5) {
     const raw = old as Partial<PersistedState>;
     return {
       ...base,
       ...raw,
+      budget: { ...DEFAULT_BUDGET, ...(raw.budget ?? {}) },
+      ledger: { ...base.ledger, ...(raw.ledger ?? {}) },
     };
   }
 
-  const oldBudget = (old.budgetConfig ?? {}) as Record<string, unknown>;
-  const oldConnection = (old.connection ?? {}) as Record<string, unknown>;
-  const mode = oldConnection.mode === 'hardware' ? 'hardware' : 'simulation';
+  const oldBudget = (old.budget ?? old.budgetConfig ?? {}) as Record<string, unknown>;
+  const oldLedger = (old.ledger ?? {}) as Record<string, unknown>;
+  const oldCaptures = (old.captures ?? old.meterCaptures ?? []) as unknown[];
+
+  const meterKWh = num(oldLedger.meterKWh, base.ledger.meterKWh);
+  const cycleStartKWh = num(oldLedger.cycleStartKWh, base.ledger.cycleStartKWh);
+  const daily = (oldLedger.daily && typeof oldLedger.daily === 'object' ? oldLedger.daily : base.ledger.daily) as Record<string, number>;
 
   return {
     ...base,
@@ -114,17 +109,25 @@ export function migratePersistedState(persisted: unknown, version: number, now: 
       monthlyBudgetBs: num(oldBudget.monthlyBudgetBs, DEFAULT_BUDGET.monthlyBudgetBs),
       billingCycleStartDay: Math.min(28, Math.max(1, Math.round(num(oldBudget.billingCycleStartDay, 1)))),
       warningThresholdPct: num(oldBudget.warningThresholdPct, DEFAULT_BUDGET.warningThresholdPct),
-      maxPowerThresholdW: num(oldBudget.maxPowerThresholdW, DEFAULT_BUDGET.maxPowerThresholdW),
     },
-    connection: {
-      mode,
-      host: typeof oldConnection.ipAddress === 'string' && oldConnection.ipAddress ? oldConnection.ipAddress : DEFAULT_CONNECTION.host,
-      pollingIntervalMs: num(oldConnection.pollingIntervalMs, DEFAULT_CONNECTION.pollingIntervalMs),
+    ledger: {
+      meterKWh,
+      cycleStartKWh,
+      daily,
     },
-    ledger: mode === 'simulation' ? createDemoLedger(now) : { meterKWh: 0, sensorKWh: null, cycleStartKWh: 0, daily: {} },
-    hasDemoData: mode === 'simulation',
-    captures: Array.isArray(old.meterCaptures)
-      ? old.meterCaptures.map(migrateLegacyCapture).filter((c): c is MeterCaptureRecord => c !== null).slice(0, MAX_CAPTURES)
+    captures: Array.isArray(oldCaptures)
+      ? oldCaptures
+          .map((c) => (c && typeof c === 'object' && 'source' in c ? (c as MeterCaptureRecord) : migrateLegacyCapture(c)))
+          .filter((c): c is MeterCaptureRecord => c !== null)
+          .slice(0, MAX_CAPTURES)
       : [],
+    themePreference: (old.themePreference === 'light' || old.themePreference === 'dark' || old.themePreference === 'system')
+      ? old.themePreference
+      : 'system',
+    cycleKey: typeof old.cycleKey === 'string' ? old.cycleKey : null,
+    dismissedAlertTypes: Array.isArray(old.dismissedAlertTypes)
+      ? (old.dismissedAlertTypes.filter((t) => t === 'budget_warning' || t === 'budget_exceeded') as AlertType[])
+      : [],
+    alertNotifications: (old.alertNotifications && typeof old.alertNotifications === 'object' ? old.alertNotifications : {}) as PersistedState['alertNotifications'],
   };
 }

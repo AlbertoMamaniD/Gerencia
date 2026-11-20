@@ -1,6 +1,6 @@
 /**
  * Sincronización de configuraciones del hogar con Supabase.
- * Permite respaldar y recuperar el presupuesto, tarifa, día de corte y potencia límite
+ * Permite respaldar y recuperar el presupuesto, tarifa, día de corte
  * en la nube para que no se pierdan si el usuario reinstala o cambia de celular.
  */
 
@@ -11,7 +11,7 @@ export interface HouseholdSettingsPayload {
   monthlyBudgetBs: number;
   ratePerKWh: number;
   billingCycleStartDay: number;
-  maxPowerThresholdW: number;
+  maxPowerThresholdW?: number;
   lastMeterKWh?: number;
 }
 
@@ -60,7 +60,7 @@ export async function syncHouseholdSettingsToCloud(
         monthly_budget_bs: payload.monthlyBudgetBs,
         cost_per_kwh: payload.ratePerKWh,
         billing_cycle_start_day: payload.billingCycleStartDay,
-        cut_protection_watts: payload.maxPowerThresholdW,
+        cut_protection_watts: payload.maxPowerThresholdW ?? 3500,
         last_meter_kwh: payload.lastMeterKWh ?? 0,
         updated_at: new Date().toISOString(),
       }),
@@ -105,23 +105,23 @@ export async function fetchHouseholdSettingsFromCloud(
     );
 
     if (!res.ok) return null;
-    const data = (await res.json()) as {
-      monthly_budget_bs: number | string;
-      cost_per_kwh: number | string;
+    const rows = (await res.json()) as {
+      monthly_budget_bs: number;
+      cost_per_kwh: number;
       billing_cycle_start_day: number;
       cut_protection_watts: number;
-      last_meter_kwh: number | string;
+      last_meter_kwh: number;
     }[];
 
-    if (!Array.isArray(data) || data.length === 0) return null;
-    const row = data[0];
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const r = rows[0];
 
     return {
-      monthlyBudgetBs: Number(row.monthly_budget_bs),
-      ratePerKWh: Number(row.cost_per_kwh),
-      billingCycleStartDay: Number(row.billing_cycle_start_day),
-      maxPowerThresholdW: Number(row.cut_protection_watts),
-      lastMeterKWh: Number(row.last_meter_kwh),
+      monthlyBudgetBs: Number(r.monthly_budget_bs),
+      ratePerKWh: Number(r.cost_per_kwh),
+      billingCycleStartDay: Number(r.billing_cycle_start_day),
+      maxPowerThresholdW: Number(r.cut_protection_watts),
+      lastMeterKWh: Number(r.last_meter_kwh),
     };
   } catch {
     return null;

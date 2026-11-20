@@ -1,8 +1,8 @@
 /**
  * Store global (Zustand).
- * - Persistente (AsyncStorage con escritura agrupada): presupuesto, fuente de datos,
+ * - Persistente (AsyncStorage con escritura agrupada): presupuesto,
  *   libro del medidor, capturas y tema.
- * - Volátil (RAM): última lectura, curva de potencia, estado de conexión y alertas.
+ * - Volátil (RAM): alertas y fecha local.
  */
 
 import { create } from 'zustand';
@@ -10,10 +10,7 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import { alertsEqual, evaluateAlertConditions, reconcileAlerts } from '@/domain/alerts';
 import { calculateFinancialProjection, getBillingCycle } from '@/domain/billing';
 import {
-  applySensorReading,
   calibrateLedger,
-  createLedger,
-  detachSensor,
   getCycleEnergyKWh,
   resetLedgerCycle,
   toLocalDateKey,
@@ -22,11 +19,7 @@ import {
   ActiveAlert,
   AlertType,
   BudgetConfig,
-  ConnectionConfig,
-  ConnectionStatus,
-  LivePowerPoint,
   MeterCaptureRecord,
-  PZEMReading,
 } from '@/domain/types';
 import type { ThemePreference } from '@/theme/ThemeProvider';
 import {
@@ -43,15 +36,9 @@ import {
   syncHouseholdSettingsToCloud,
 } from '@/services/cloud/cloudSync';
 
-export const POWER_HISTORY_SIZE = 30;
-/** Sin lecturas nuevas por más de este tiempo, la potencia mostrada deja de considerarse vigente. */
-export const STALE_READING_MS = 10_000;
 export const STORAGE_KEY = 'ahorratech-storage-v2';
 
 interface RuntimeState {
-  liveReading: PZEMReading | null;
-  powerHistory: LivePowerPoint[];
-  status: ConnectionStatus;
   alerts: ActiveAlert[];
   /** Fecha local (YYYY-MM-DD) de la última evaluación; cambia a medianoche. */
   today: string;
@@ -59,10 +46,7 @@ interface RuntimeState {
 }
 
 interface Actions {
-  ingestReading: (reading: PZEMReading) => void;
-  reportConnectionError: (message: string, now?: number) => void;
   updateBudget: (changes: Partial<BudgetConfig>) => void;
-  updateConnection: (changes: Partial<ConnectionConfig>) => void;
   setThemePreference: (preference: ThemePreference) => void;
   calibrateMeter: (meterReadingKWh: number) => void;
   addCapture: (capture: MeterCaptureRecord) => void;
@@ -76,9 +60,6 @@ interface Actions {
 export type EnergyState = PersistedState & RuntimeState & Actions;
 
 export const initialRuntimeState: RuntimeState = {
-  liveReading: null,
-  powerHistory: [],
-  status: { isConnected: false, lastSyncTime: null, errorMessage: null },
   alerts: [],
   today: toLocalDateKey(new Date()),
   hasHydrated: false,
@@ -89,7 +70,7 @@ type Evaluation = Pick<EnergyState, 'ledger' | 'cycleKey' | 'alerts' | 'dismisse
 /**
  * Evalúa el estado en el instante `now`:
  * 1. Si empezó un nuevo ciclo de facturación, reinicia el consumo del ciclo automáticamente.
- * 2. Recalcula las alertas de sobrecarga y presupuesto.
+ * 2. Recalcula las alertas de presupuesto.
  */
 function evaluate(state: EnergyState, now: number): Evaluation {
   const date = new Date(now);
@@ -115,8 +96,6 @@ function evaluate(state: EnergyState, now: number): Evaluation {
     referenceDate: date,
   });
   const conditions = evaluateAlertConditions({
-    powerW: state.liveReading?.power ?? 0,
-    maxPowerW: state.budget.maxPowerThresholdW,
     consumedPct: projection.budgetConsumedPct,
     warningThresholdPct: state.budget.warningThresholdPct,
     monthlyBudgetBs: state.budget.monthlyBudgetBs,
@@ -153,7 +132,6 @@ export const useEnergyStore = create<EnergyState>()(
           monthlyBudgetBs: budget.monthlyBudgetBs,
           ratePerKWh: budget.ratePerKWh,
           billingCycleStartDay: budget.billingCycleStartDay,
-          maxPowerThresholdW: budget.maxPowerThresholdW,
           lastMeterKWh: lastKWh,
         });
       };
@@ -161,38 +139,6 @@ export const useEnergyStore = create<EnergyState>()(
       return {
         ...createInitialPersistedState(),
         ...initialRuntimeState,
-
-        ingestReading: (reading) => {
-          const state = get();
-          const next: EnergyState = {
-            ...state,
-            ledger: applySensorReading(state.ledger, reading.energy, new Date(reading.timestamp)),
-            liveReading: reading,
-            powerHistory: [...state.powerHistory, { timestamp: reading.timestamp, power: reading.power }].slice(
-              -POWER_HISTORY_SIZE
-            ),
-            status: { isConnected: true, lastSyncTime: reading.timestamp, errorMessage: null },
-          };
-          set({
-            liveReading: next.liveReading,
-            powerHistory: next.powerHistory,
-            status: next.status,
-            ...evaluate(next, reading.timestamp),
-          });
-        },
-
-        reportConnectionError: (message, now = Date.now()) => {
-          const state = get();
-          const status = { ...state.status, isConnected: false, errorMessage: message };
-          const stale = state.status.lastSyncTime === null || now - state.status.lastSyncTime > STALE_READING_MS;
-          if (!stale) {
-            set({ status });
-            return;
-          }
-          // La última potencia ya no es real: se deja de mostrar y se retira la alerta de sobrecarga.
-          const next: EnergyState = { ...state, status, liveReading: null };
-          set({ status, liveReading: null, ...evaluate(next, now) });
-        },
 
         updateBudget: (changes) => {
           const state = get();
@@ -204,26 +150,6 @@ export const useEnergyStore = create<EnergyState>()(
               : state.cycleKey;
           setAndRefresh({ budget, cycleKey });
           pushSettings(budget, getCycleEnergyKWh(get().ledger));
-        },
-
-        updateConnection: (changes) => {
-          const state = get();
-          const connection = { ...state.connection, ...changes };
-          const sourceChanged = connection.mode !== state.connection.mode || connection.host !== state.connection.host;
-          if (!sourceChanged) {
-            commit({ connection });
-            return;
-          }
-          // Al pasar a un ESP32 real se descartan los datos de demostración.
-          const leavingDemo = state.hasDemoData && connection.mode === 'hardware';
-          setAndRefresh({
-            connection,
-            ledger: leavingDemo ? createLedger(0) : detachSensor(state.ledger),
-            hasDemoData: leavingDemo ? false : state.hasDemoData,
-            liveReading: null,
-            powerHistory: [],
-            status: { isConnected: false, lastSyncTime: null, errorMessage: null },
-          });
         },
 
         setThemePreference: (themePreference) => commit({ themePreference }),
@@ -266,7 +192,6 @@ export const useEnergyStore = create<EnergyState>()(
             monthlyBudgetBs: state.budget.monthlyBudgetBs,
             ratePerKWh: state.budget.ratePerKWh,
             billingCycleStartDay: state.budget.billingCycleStartDay,
-            maxPowerThresholdW: state.budget.maxPowerThresholdW,
             lastMeterKWh: getCycleEnergyKWh(state.ledger),
           });
         },
@@ -278,11 +203,9 @@ export const useEnergyStore = create<EnergyState>()(
       storage: createJSONStorage(() => throttledStorage),
       partialize: (state): PersistedState => ({
         budget: state.budget,
-        connection: state.connection,
         ledger: state.ledger,
         captures: state.captures,
         themePreference: state.themePreference,
-        hasDemoData: state.hasDemoData,
         cycleKey: state.cycleKey,
         dismissedAlertTypes: state.dismissedAlertTypes,
         alertNotifications: state.alertNotifications,
@@ -298,7 +221,6 @@ export const useEnergyStore = create<EnergyState>()(
             monthlyBudgetBs: cloud.monthlyBudgetBs,
             ratePerKWh: cloud.ratePerKWh,
             billingCycleStartDay: cloud.billingCycleStartDay,
-            maxPowerThresholdW: cloud.maxPowerThresholdW,
           });
         });
       },

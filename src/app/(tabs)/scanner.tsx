@@ -3,7 +3,6 @@ import { CaptureHistory } from '@/components/scanner/CaptureHistory';
 import { ReadingReviewCard } from '@/components/scanner/ReadingReviewCard';
 import { ScanSteps } from '@/components/scanner/ScanSteps';
 import { Viewfinder } from '@/components/scanner/Viewfinder';
-import { ConnectionPill } from '@/components/layout/ConnectionPill';
 import { Screen } from '@/components/layout/Screen';
 import { ScreenHeader } from '@/components/layout/ScreenHeader';
 import { Banner, Button, Card } from '@/components/ui';
@@ -24,7 +23,7 @@ export default function ScannerScreen() {
   return (
     <Screen
       testID="scanner-screen"
-      header={<ScreenHeader title="Escanear medidor" subtitle="Calibración con foto" trailing={<ConnectionPill />} />}
+      header={<ScreenHeader title="Escanear medidor" subtitle="Foto o lectura manual" />}
     >
       {state.feedback ? (
         <View style={styles.feedback}>

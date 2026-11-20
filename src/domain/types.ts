@@ -1,45 +1,12 @@
 /**
- * Contratos del dominio: telemetría PZEM-004T, presupuesto, medidor y alertas.
+ * Contratos del dominio: presupuesto, medidor y alertas.
  */
-
-export interface PZEMReading {
-  voltage: number; // V
-  current: number; // A
-  power: number; // W
-  /** Energía acumulada que reporta la fuente (sensor o simulador), en kWh. */
-  energy: number;
-  frequency: number; // Hz
-  powerFactor: number; // 0..1
-  timestamp: number; // epoch ms
-}
 
 export interface BudgetConfig {
   ratePerKWh: number; // Bs/kWh
   monthlyBudgetBs: number;
   billingCycleStartDay: number; // 1..28
   warningThresholdPct: number; // 50..99
-  maxPowerThresholdW: number;
-}
-
-export type ConnectionMode = 'simulation' | 'hardware';
-
-/** Configuración persistida de la fuente de datos. */
-export interface ConnectionConfig {
-  mode: ConnectionMode;
-  host: string;
-  pollingIntervalMs: number;
-}
-
-/** Estado volátil de la conexión (no se persiste). */
-export interface ConnectionStatus {
-  isConnected: boolean;
-  lastSyncTime: number | null;
-  errorMessage: string | null;
-}
-
-export interface LivePowerPoint {
-  timestamp: number;
-  power: number;
 }
 
 /** Consumo diario en kWh indexado por fecha local YYYY-MM-DD. */
@@ -53,7 +20,7 @@ export interface DailyConsumption {
   isToday: boolean;
 }
 
-export type AlertType = 'overload' | 'budget_warning' | 'budget_exceeded';
+export type AlertType = 'budget_warning' | 'budget_exceeded';
 export type AlertSeverity = 'warning' | 'critical';
 
 export interface ActiveAlert {
