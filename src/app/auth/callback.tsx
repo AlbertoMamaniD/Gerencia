@@ -9,6 +9,8 @@ import { useEffect, useRef } from 'react';
 import { ActivityIndicator, Platform, View, StyleSheet } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
 import * as Linking from 'expo-linking';
+import * as WebBrowser from 'expo-web-browser';
+import { env } from '@/config/env';
 import { SESSION_STORAGE_KEY } from '@/services/cloud/supabaseAuth';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
@@ -82,17 +84,40 @@ export default function AuthCallbackScreen() {
 
       if (accessToken && refreshToken) {
         const expiresAt = Math.floor(Date.now() / 1000) + (expiresIn ? Number(expiresIn) : 3600);
+        let userId = `google-${Date.now()}`;
+        let email: string | null = null;
+
+        try {
+          const userRes = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
+            headers: { apikey: env.supabaseAnonKey, Authorization: `Bearer ${accessToken}` },
+          });
+          if (userRes.ok) {
+            const userData = (await userRes.json()) as { id?: string; email?: string } | null;
+            if (userData?.id) userId = userData.id;
+            if (userData?.email) email = userData.email;
+          }
+        } catch {
+          // Si falla la petición de usuario, continúa con tokens
+        }
+
         const session = {
           accessToken,
           refreshToken,
           expiresAt,
-          userId: `google-${Date.now()}`,
-          email: null,
+          userId,
+          email,
         };
         await storeSession(JSON.stringify(session));
       }
 
-      // Navega siempre al inicio (settings se enterará con readStoredSession)
+      // Cierra la pestaña del navegador inmediatamente
+      try {
+        WebBrowser.dismissAuthSession();
+      } catch {
+        // ignora
+      }
+
+      // Navega a settings
       router.replace('/(tabs)/settings');
     };
 

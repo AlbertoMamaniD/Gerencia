@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Alert, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, AppState, View } from 'react-native';
 import Constants from 'expo-constants';
+import { useFocusEffect } from 'expo-router';
 import { Screen } from '@/components/layout/Screen';
 import { ScreenHeader } from '@/components/layout/ScreenHeader';
 import {
@@ -60,11 +61,30 @@ export default function SettingsScreen() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const refreshSession = useCallback(() => {
     void readStoredSession().then((session) => {
-      if (session?.email) setUserEmail(session.email);
+      if (session?.email) {
+        setUserEmail(session.email);
+        setShowAuthForm(false);
+      }
     });
   }, []);
+
+  useEffect(() => {
+    refreshSession();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        refreshSession();
+      }
+    });
+    return () => sub.remove();
+  }, [refreshSession]);
+
+  useFocusEffect(
+    useCallback(() => {
+      refreshSession();
+    }, [refreshSession])
+  );
 
   const rateResult = validateRate(rateText);
   const dayResult = validateCycleStartDay(dayText);
@@ -103,16 +123,15 @@ export default function SettingsScreen() {
         });
       }
     } catch (err) {
-      // En Expo Go el browser se cierra después de que el deep link es capturado,
-      // así que el flujo se "cancela" a nivel de WebBrowser pero la sesión
-      // pudo haber sido guardada por auth/callback. Verificamos.
       if (err instanceof Error && (err.message.includes('cancelado') || err.message.includes('cancel'))) {
         const saved = await readStoredSession();
         if (saved) {
           if (saved.email) setUserEmail(saved.email);
           flash('Sesión iniciada con Google. Tu medidor está sincronizado.');
+          setShowAuthForm(false);
+          void syncCloudSettings();
+          return;
         }
-        return;
       }
       setAuthError(err instanceof Error ? err.message : 'Error al conectar con Google.');
     } finally {

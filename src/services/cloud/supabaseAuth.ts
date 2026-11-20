@@ -209,6 +209,12 @@ export async function signInWithGoogle(options: GoogleAuthOptions = {}): Promise
   const result = await openSession(authUrl, redirectUrl);
 
   if (result.type !== 'success' || !result.url) {
+    // En Android, el deep link de callback.tsx puede haber guardado la sesión
+    // justo antes o al momento de cerrar el navegador.
+    const alreadySaved = await readStoredSession(store);
+    if (alreadySaved) {
+      return alreadySaved;
+    }
     throw new CloudAuthError('Inicio de sesión cancelado.', 'server');
   }
 
