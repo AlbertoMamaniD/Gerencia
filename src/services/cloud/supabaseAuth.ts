@@ -218,6 +218,7 @@ interface GoogleCallback {
   code?: string;
   error?: string;
   errorCode?: string;
+  errorDescription?: string;
 }
 
 function readGoogleCallback(callbackUrl: string, redirectUrl: string): GoogleCallback {
@@ -232,6 +233,7 @@ function readGoogleCallback(callbackUrl: string, redirectUrl: string): GoogleCal
     code: params.get('code') ?? undefined,
     error: params.get('error') ?? fragment.get('error') ?? undefined,
     errorCode: params.get('error_code') ?? fragment.get('error_code') ?? undefined,
+    errorDescription: params.get('error_description') ?? fragment.get('error_description') ?? undefined,
   };
 }
 
@@ -251,6 +253,19 @@ export async function completeGoogleSignIn(
   options: GoogleAuthOptions = {},
 ): Promise<CloudSession> {
   if (callback.error || callback.errorCode) {
+    const providerError = [callback.error, callback.errorCode, callback.errorDescription].join(' ');
+    if (/\b(?:invalid_client|unauthorized_client)\b/i.test(providerError)) {
+      throw new CloudAuthError('Google rechazó la credencial del proveedor. Actualiza el Client Secret en Supabase.', 'server');
+    }
+    if (/\bredirect_uri_mismatch\b/i.test(providerError)) {
+      throw new CloudAuthError('Google rechazó la URL de retorno. Revisa el callback de Supabase en Google Cloud.', 'server');
+    }
+    if (/\b(?:invalid_grant|bad_verification_code)\b/i.test(providerError)) {
+      throw new CloudAuthError('El código de Google venció o ya se usó. Vuelve a iniciar sesión desde Ajustes.', 'server');
+    }
+    if (/\b(?:org_internal|administrative_policy_enforced)\b/i.test(providerError)) {
+      throw new CloudAuthError('La política de Google bloqueó esta cuenta. Elige una cuenta autorizada para AhorraTech.', 'server');
+    }
     if (callback.error === 'access_denied' && !callback.errorCode) {
       throw new CloudAuthError('Se rechazó el acceso de Google. Vuelve a elegir una cuenta.', 'server');
     }

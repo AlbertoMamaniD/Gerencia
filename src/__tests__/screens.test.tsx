@@ -153,22 +153,70 @@ describe('Escanear', () => {
     expect(useEnergyStore.getState().captures[0]).toMatchObject({ detectedKWh: 123.0135, source: 'ocr' });
   });
 
-  it('marca el visor, analiza el recorte y permite corregirlo desde la revisión', async () => {
+  it('redimensiona y mueve el marco, y recupera ese recorte desde la revisión', async () => {
     selectMeterPhoto();
     jest.mocked(recognizeMeterReading).mockRejectedValueOnce(new OcrError('Visor borroso', 'unreadable'));
     await renderWithProviders(<ScannerScreen />);
     await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
     await fireEvent(await screen.findByTestId('crop-preview'), 'layout', { nativeEvent: { layout: { width: 300, height: 400 } } });
     const area = screen.getByTestId('crop-area');
-    await fireEvent(area, 'responderGrant', { nativeEvent: { locationX: 30, locationY: 120 } });
-    await fireEvent(area, 'responderMove', { nativeEvent: { locationX: 240, locationY: 200 } });
-    await fireEvent(area, 'responderRelease', { nativeEvent: { locationX: 240, locationY: 200 } });
+    const touch = (x: number, y: number) => ({ nativeEvent: { locationX: x, locationY: y, pageX: x, pageY: y } });
+    await fireEvent(area, 'responderGrant', touch(270, 360));
+    await fireEvent(area, 'responderMove', touch(210, 270));
+    await fireEvent(area, 'responderRelease', touch(210, 270));
+    await fireEvent(area, 'responderGrant', touch(120, 140));
+    await fireEvent(area, 'responderMove', touch(150, 160));
+    await fireEvent(area, 'responderRelease', touch(150, 160));
     await fireEvent.press(screen.getByRole('button', { name: 'Analizar recorte' }));
     expect(prepareImageForOcr).toHaveBeenCalledWith('file:///original.heic', 3000, 4000, {
-      left: 0.1, top: 0.3, right: 0.8, bottom: 0.5,
+      left: 0.2, top: 0.15, right: 0.8, bottom: 0.725,
     });
     await fireEvent.press(await screen.findByRole('button', { name: 'Ajustar recorte' }));
+    await fireEvent(await screen.findByTestId('crop-preview'), 'layout', { nativeEvent: { layout: { width: 300, height: 400 } } });
     expect(screen.getByRole('button', { name: 'Analizar recorte' })).toBeOnTheScreen();
+    expect(screen.getByTestId('crop-frame')).toHaveStyle({ left: 60, top: 60, width: 180, height: 230 });
+  });
+
+  it('acerca la foto dentro del marco y analiza esa zona en coordenadas originales', async () => {
+    selectMeterPhoto();
+    jest.mocked(recognizeMeterReading).mockResolvedValueOnce({
+      detectedKWh: 27, meterSerial: null, confidence: null, model: 'test', durationMs: 100,
+    });
+    await renderWithProviders(<ScannerScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    await fireEvent(await screen.findByTestId('crop-preview'), 'layout', { nativeEvent: { layout: { width: 300, height: 400 } } });
+    await fireEvent.press(screen.getByRole('button', { name: 'Acercar foto' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Analizar recorte' }));
+    expect(prepareImageForOcr).toHaveBeenCalledWith('file:///original.heic', 3000, 4000, {
+      left: 0.18, top: 0.18, right: 0.82, bottom: 0.82,
+    });
+  });
+
+  it('ajusta el encuadre al separar dos dedos y conserva el marco en el lugar', async () => {
+    selectMeterPhoto();
+    jest.mocked(recognizeMeterReading).mockResolvedValueOnce({
+      detectedKWh: 27, meterSerial: null, confidence: null, model: 'test', durationMs: 100,
+    });
+    await renderWithProviders(<ScannerScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    await fireEvent(await screen.findByTestId('crop-preview'), 'layout', { nativeEvent: { layout: { width: 300, height: 400 } } });
+    const area = screen.getByTestId('crop-area');
+    const move = (first: number, second?: number) => ({ nativeEvent: {
+      pageX: first, pageY: 200, locationX: first, locationY: 200,
+      touches: (second === undefined ? [first] : [first, second]).map(pageX => ({ pageX, pageY: 200 })),
+    } });
+    await fireEvent(area, 'responderGrant', move(120));
+    const secondFinger = move(120, 180);
+    await fireEvent(area, 'touchStart', { nativeEvent: {
+      ...secondFinger.nativeEvent, touches: { ...secondFinger.nativeEvent.touches, length: 2 },
+    } });
+    await fireEvent(area, 'responderMove', move(90, 210));
+    await fireEvent(area, 'responderRelease', move(90, 210));
+    expect(screen.getByTestId('crop-frame')).toHaveStyle({ left: 30, top: 40, width: 240, height: 320 });
+    await fireEvent.press(screen.getByRole('button', { name: 'Analizar recorte' }));
+    expect(prepareImageForOcr).toHaveBeenCalledWith('file:///original.heic', 3000, 4000, {
+      left: 0.3, top: 0.3, right: 0.7, bottom: 0.7,
+    });
   });
 
   it('guarda la corrección de la foto con los cuatro decimales', async () => {

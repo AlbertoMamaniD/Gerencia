@@ -22,6 +22,20 @@ export default function ScannerScreen() {
   const reviewing = state.phase === 'review' || state.phase === 'saving';
   const editing = state.phase === 'editing' && photo !== null;
 
+  if (editing) {
+    return (
+      <PhotoCropEditor
+        key={photo.uri}
+        photo={photo}
+        initialSelection={selection}
+        onAnalyze={(crop) => void analyze(crop)}
+        onBack={discard}
+        feedback={state.feedback}
+        onDismissFeedback={clearFeedback}
+      />
+    );
+  }
+
   return (
     <Screen
       testID="scanner-screen"
@@ -45,12 +59,8 @@ export default function ScannerScreen() {
       ) : null}
 
       <Card style={styles.card}>
-        {editing ? (
-          <PhotoCropEditor photo={photo} initialSelection={selection} onAnalyze={(crop) => void analyze(crop)} onBack={discard} />
-        ) : (
-          <Viewfinder imageUri={state.imageUri} processing={state.phase === 'processing'} />
-        )}
-        {photo && !editing && !busy ? (
+        <Viewfinder imageUri={state.imageUri} processing={state.phase === 'processing'} />
+        {photo && !busy ? (
           <Button label="Ajustar recorte" icon="crop" variant="secondary" onPress={adjustCrop} />
         ) : null}
         {state.phase === 'idle' ? (

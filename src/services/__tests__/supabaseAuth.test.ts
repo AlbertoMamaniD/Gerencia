@@ -270,6 +270,16 @@ describe('signInWithEmail y signUpWithEmail', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('identifica una credencial de Google inválida sin mostrar el detalle bruto del proveedor', async () => {
+    const fetchImpl = jest.fn();
+    await expect(completeGoogleSignIn({
+      error: 'server_error', errorCode: 'unexpected_failure',
+      errorDescription: 'Unable to exchange external code: invalid_client: private-diagnostic',
+    }, { ...opts(fetchImpl, memoryStore()), pendingStore: memoryStore() }))
+      .rejects.toMatchObject({ message: 'Google rechazó la credencial del proveedor. Actualiza el Client Secret en Supabase.' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('recupera la sesión de Google de SecureStore y la quita al cerrar sesión', async () => {
     const config = {
       url: 'https://demo.supabase.co', anonKey: 'anon',

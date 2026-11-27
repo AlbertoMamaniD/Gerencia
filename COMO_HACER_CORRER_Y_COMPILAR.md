@@ -112,8 +112,9 @@ Si necesitas reiniciar o verificar el esquema SQL completo, el archivo maestro s
 La pestaña **Escanear** permite fotografiar el medidor de luz de tu domicilio para registrar la lectura acumulada:
 
 1. Presiona **Tomar foto** o **Galería** (o **Ingresar lectura a mano**).
-2. Analiza la foto completa o recorta el visor incluyendo los dígitos, el punto decimal y la unidad. Cuando dos lecturas coinciden, la app muestra los kWh. Si queda alguna duda, ajusta el recorte o escribe lo que ves en el visor. Puedes reintentar si el análisis se interrumpe.
-3. Compara la lectura con la foto antes de confirmar. Si el valor retrocede o salta más de 500 kWh, escribe la lectura que ves en el medidor para confirmar la calibración.
+2. Encuadra los dígitos, el punto decimal y la unidad. Arrastra el marco para moverlo y sus bordes o esquinas para cambiar su tamaño. Puedes acercar la foto con dos dedos o con los botones de zoom, y empezar de nuevo con **Restablecer recorte**.
+3. Presiona **Analizar recorte** o **Analizar foto completa**. Cuando dos lecturas coinciden, la app muestra los kWh. Si el visor queda dudoso, ajusta el recorte o escribe lo que ves. Puedes reintentar si el análisis se interrumpe.
+4. Compara la lectura con la foto antes de confirmar. Si el valor retrocede o salta más de 500 kWh, escribe la lectura que ves en el medidor para confirmar la calibración.
 
 ### Despliegue en GERENCIA
 

@@ -7,10 +7,11 @@ import { CloudAuthError, completeGoogleSignIn } from '@/services/cloud/supabaseA
 import { useTheme } from '@/theme';
 
 export default function AuthCallbackScreen() {
-  const { code, error, error_code, '#': hash } = useLocalSearchParams<{
+  const { code, error, error_code, error_description, '#': hash } = useLocalSearchParams<{
     code?: string;
     error?: string;
     error_code?: string;
+    error_description?: string;
     '#': string;
   }>();
   const [failure, setFailure] = useState<{ message: string; retryable: boolean } | null>(null);
@@ -24,6 +25,7 @@ export default function AuthCallbackScreen() {
       code,
       error: error ?? fragment.get('error') ?? undefined,
       errorCode: error_code ?? fragment.get('error_code') ?? undefined,
+      errorDescription: error_description ?? fragment.get('error_description') ?? undefined,
     }).then(() => {
       if (active) router.replace({ pathname: '/(tabs)/settings', params: { google: 'connected' } });
     }).catch((err: unknown) => {
@@ -33,7 +35,7 @@ export default function AuthCallbackScreen() {
       });
     });
     return () => { active = false; };
-  }, [code, error, error_code, hash, retry]);
+  }, [code, error, error_code, error_description, hash, retry]);
 
   return (
     <Screen>
