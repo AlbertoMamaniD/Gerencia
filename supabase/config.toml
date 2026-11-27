@@ -4,3 +4,8 @@
 [functions.ocr-meter]
 # Exige un JWT válido en la llamada; la función además verifica que sea un usuario real.
 verify_jwt = true
+
+# Las compilaciones instaladas llaman a hyper-endpoint en el proyecto GERENCIA.
+[functions.hyper-endpoint]
+verify_jwt = true
+entrypoint = './functions/ocr-meter/index.ts'

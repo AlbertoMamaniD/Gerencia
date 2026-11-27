@@ -46,7 +46,7 @@ interface RuntimeState {
 }
 
 interface Actions {
-  updateBudget: (changes: Partial<BudgetConfig>) => void;
+  updateBudget: (changes: Partial<BudgetConfig>, options?: { syncToCloud?: boolean }) => void;
   setThemePreference: (preference: ThemePreference) => void;
   calibrateMeter: (meterReadingKWh: number) => void;
   addCapture: (capture: MeterCaptureRecord) => void;
@@ -140,7 +140,7 @@ export const useEnergyStore = create<EnergyState>()(
         ...createInitialPersistedState(),
         ...initialRuntimeState,
 
-        updateBudget: (changes) => {
+        updateBudget: (changes, { syncToCloud = true } = {}) => {
           const state = get();
           const budget = { ...state.budget, ...changes };
           // Cambiar el día de inicio no debe borrar el consumo ya medido: solo se re-ancla el ciclo.
@@ -149,7 +149,7 @@ export const useEnergyStore = create<EnergyState>()(
               ? toLocalDateKey(getBillingCycle(new Date(), budget.billingCycleStartDay).start)
               : state.cycleKey;
           setAndRefresh({ budget, cycleKey });
-          pushSettings(budget, getCycleEnergyKWh(get().ledger));
+          if (syncToCloud) pushSettings(budget, getCycleEnergyKWh(get().ledger));
         },
 
         setThemePreference: (themePreference) => commit({ themePreference }),
@@ -221,7 +221,7 @@ export const useEnergyStore = create<EnergyState>()(
             monthlyBudgetBs: cloud.monthlyBudgetBs,
             ratePerKWh: cloud.ratePerKWh,
             billingCycleStartDay: cloud.billingCycleStartDay,
-          });
+          }, { syncToCloud: false });
         });
       },
     }

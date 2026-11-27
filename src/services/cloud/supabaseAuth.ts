@@ -8,12 +8,12 @@
 
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isRunningInExpoGo } from 'expo';
+import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync, getRandomBytesAsync } from 'expo-crypto';
 import * as Linking from 'expo-linking';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { env } from '@/config/env';
-
-void WebBrowser.maybeCompleteAuthSession();
 
 export interface CloudSession {
   accessToken: string;
@@ -24,7 +24,7 @@ export interface CloudSession {
   email?: string | null;
 }
 
-export type CloudAuthErrorCode = 'not_configured' | 'anonymous_disabled' | 'network' | 'server';
+export type CloudAuthErrorCode = 'not_configured' | 'anonymous_disabled' | 'network' | 'server' | 'cancelled';
 
 export class CloudAuthError extends Error {
   constructor(message: string, readonly code: CloudAuthErrorCode) {
@@ -44,18 +44,28 @@ export interface SessionStore {
 }
 
 /** SecureStore en el teléfono; en la vista web (solo desarrollo) no existe. */
-const defaultStore: SessionStore =
+const createSessionStore = (key: string): SessionStore =>
   Platform.OS === 'web'
     ? {
-        get: () => AsyncStorage.getItem(SESSION_STORAGE_KEY),
-        set: (v) => AsyncStorage.setItem(SESSION_STORAGE_KEY, v),
-        remove: () => AsyncStorage.removeItem(SESSION_STORAGE_KEY),
+        get: () => AsyncStorage.getItem(key),
+        set: (v) => AsyncStorage.setItem(key, v),
+        remove: () => AsyncStorage.removeItem(key),
       }
     : {
-        get: () => SecureStore.getItemAsync(SESSION_STORAGE_KEY),
-        set: (v) => SecureStore.setItemAsync(SESSION_STORAGE_KEY, v),
-        remove: () => SecureStore.deleteItemAsync(SESSION_STORAGE_KEY),
+        get: () => SecureStore.getItemAsync(key),
+        set: (v) => SecureStore.setItemAsync(key, v),
+        remove: () => SecureStore.deleteItemAsync(key),
       };
+
+const defaultStore = createSessionStore(SESSION_STORAGE_KEY);
+const GOOGLE_STORAGE_KEY = 'ahorratech.google-pkce';
+const defaultGoogleStore: SessionStore = Platform.OS === 'web'
+  ? {
+      get: async () => window.sessionStorage.getItem(GOOGLE_STORAGE_KEY),
+      set: async (value) => window.sessionStorage.setItem(GOOGLE_STORAGE_KEY, value),
+      remove: async () => window.sessionStorage.removeItem(GOOGLE_STORAGE_KEY),
+    }
+  : createSessionStore(GOOGLE_STORAGE_KEY);
 
 export interface AuthOptions {
   url?: string;
@@ -63,10 +73,12 @@ export interface AuthOptions {
   fetchImpl?: typeof fetch;
   store?: SessionStore;
   nowSeconds?: () => number;
+  forceRefresh?: boolean;
 }
 
 export interface GoogleAuthOptions extends AuthOptions {
   redirectUrl?: string;
+  pendingStore?: SessionStore;
   openAuthSession?: (url: string, redirectUrl: string) => Promise<{ type: string; url?: string }>;
 }
 
@@ -84,9 +96,13 @@ function parseSession(raw: unknown): CloudSession | null {
   }
   if (
     typeof accessToken !== 'string' ||
+    !accessToken ||
     typeof refreshToken !== 'string' ||
+    !refreshToken ||
     typeof userId !== 'string' ||
-    typeof expiresAt !== 'number'
+    !userId ||
+    typeof expiresAt !== 'number' ||
+    !Number.isFinite(expiresAt)
   ) {
     return null;
   }
@@ -147,7 +163,7 @@ async function resolveSession(options: AuthOptions): Promise<CloudSession> {
   const req = { url, anonKey, fetchImpl };
 
   const stored = await readStoredSession(store);
-  if (stored && stored.expiresAt - now() > REFRESH_MARGIN_SECONDS) {
+  if (stored && !options.forceRefresh && stored.expiresAt - now() > REFRESH_MARGIN_SECONDS) {
     return stored;
   }
 
@@ -176,99 +192,145 @@ async function resolveSession(options: AuthOptions): Promise<CloudSession> {
   throw new CloudAuthError(`No se pudo iniciar sesión en la nube (error ${response.status}).`, 'server');
 }
 
-/**
- * URL de redirección para OAuth:
- * - En Expo Go genera: `exp://.../--/auth/callback`
- * - En build de producción genera: `ahorratech://auth/callback`
- * - Si Linking falla (como en tests de Jest), recurre a `ahorratech://auth/callback`
- */
+const NATIVE_GOOGLE_REDIRECT = 'ahorratech://auth/callback';
+const GOOGLE_ATTEMPT_MAX_AGE_MS = 15 * 60 * 1000;
+
 export function getAuthRedirectUrl(custom?: string): string {
-  if (custom) return custom;
+  return custom ?? (Platform.OS === 'web' ? Linking.createURL('auth/callback') : NATIVE_GOOGLE_REDIRECT);
+}
+
+interface GoogleCallback {
+  code?: string;
+  error?: string;
+  errorCode?: string;
+}
+
+function readGoogleCallback(callbackUrl: string, redirectUrl: string): GoogleCallback {
+  const [base, query = ''] = callbackUrl.split('#')[0].split('?');
+  if (base !== redirectUrl) {
+    throw new CloudAuthError('Google volvió a una dirección inesperada. Revisa las URL de redirección en Supabase.', 'server');
+  }
+  const params = new URLSearchParams(query);
+  const fragment = new URLSearchParams(callbackUrl.split('#')[1] ?? '');
+  return {
+    code: params.get('code') ?? undefined,
+    error: params.get('error') ?? fragment.get('error') ?? undefined,
+    errorCode: params.get('error_code') ?? fragment.get('error_code') ?? undefined,
+  };
+}
+
+let googleCompletion: {
+  code: string;
+  store: SessionStore;
+  promise: Promise<CloudSession>;
+} | undefined;
+
+function getGoogleCompletion(store: SessionStore) {
+  return googleCompletion?.store === store ? googleCompletion : undefined;
+}
+
+/** Canje compartido por el navegador nativo y la ruta de retorno, incluso tras reabrir la app. */
+export async function completeGoogleSignIn(
+  callback: GoogleCallback,
+  options: GoogleAuthOptions = {},
+): Promise<CloudSession> {
+  if (callback.error || callback.errorCode) {
+    if (callback.error === 'access_denied' && !callback.errorCode) {
+      throw new CloudAuthError('Se rechazó el acceso de Google. Vuelve a elegir una cuenta.', 'server');
+    }
+    throw new CloudAuthError('Google no pudo autorizar la cuenta. Revisa la configuración del proveedor en Supabase.', 'server');
+  }
+  if (!callback.code) {
+    throw new CloudAuthError('Google no devolvió el código de acceso. Revisa la URL de redirección en Supabase.', 'server');
+  }
+
+  const pendingStore = options.pendingStore ?? defaultGoogleStore;
+  const existing = getGoogleCompletion(pendingStore);
+  if (existing?.code === callback.code) return existing.promise;
+
+  const code = callback.code;
+  const promise = exchangeGoogleCode(code, options, pendingStore);
+  googleCompletion = { code, store: pendingStore, promise };
   try {
-    return Linking.createURL('auth/callback');
-  } catch {
-    return 'ahorratech://auth/callback';
+    return await promise;
+  } catch (error) {
+    if (googleCompletion?.promise === promise) googleCompletion = undefined;
+    throw error;
   }
 }
 
-/** Inicia sesión con Google en 1 solo toque abriendo la ventana del sistema. */
-export async function signInWithGoogle(options: GoogleAuthOptions = {}): Promise<CloudSession> {
+async function exchangeGoogleCode(code: string, options: GoogleAuthOptions, pendingStore: SessionStore) {
   const url = (options.url ?? env.supabaseUrl).replace(/\/+$/, '');
   const anonKey = options.anonKey ?? env.supabaseAnonKey;
   const fetchImpl = options.fetchImpl ?? fetch;
   const store = options.store ?? defaultStore;
-
   if (!url || !anonKey) {
     throw new CloudAuthError('Los servicios en la nube no están configurados.', 'not_configured');
   }
 
-  const redirectUrl = getAuthRedirectUrl(options.redirectUrl);
-  const authUrl = `${url}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirectUrl)}`;
-
-  const openSession = options.openAuthSession ?? ((u: string, r: string) => WebBrowser.openAuthSessionAsync(u, r));
-  const result = await openSession(authUrl, redirectUrl);
-
-  if (result.type !== 'success' || !result.url) {
-    // En Android, el deep link de callback.tsx puede haber guardado la sesión
-    // justo antes o al momento de cerrar el navegador.
-    const alreadySaved = await readStoredSession(store);
-    if (alreadySaved) {
-      return alreadySaved;
-    }
-    throw new CloudAuthError('Inicio de sesión cancelado.', 'server');
+  const raw = await pendingStore.get();
+  const attempt = raw ? JSON.parse(raw) as { verifier?: string; expiresAt?: number; url?: string } : null;
+  if (!attempt?.verifier || !attempt.expiresAt || attempt.expiresAt <= Date.now() || attempt.url !== url) {
+    throw new CloudAuthError('El acceso de Google ya no está pendiente. Vuelve a iniciar sesión con Google.', 'server');
   }
 
-  const resultUrl = result.url;
-  const hashIdx = resultUrl.indexOf('#');
-  const queryIdx = resultUrl.indexOf('?');
-  const rawParams = hashIdx !== -1 ? resultUrl.slice(hashIdx + 1) : queryIdx !== -1 ? resultUrl.slice(queryIdx + 1) : '';
-  const params = new URLSearchParams(rawParams);
-
-  const accessToken = params.get('access_token');
-  const refreshToken = params.get('refresh_token');
-  const expiresIn = params.get('expires_in');
-  const code = params.get('code');
-
-  if (code && !accessToken) {
-    const { response, data } = await authRequest(
-      'token?grant_type=pkce',
-      { auth_code: code },
-      { url, anonKey, fetchImpl }
-    );
-    if (response.ok) {
-      const session = parseSession(data);
-      if (session) {
-        await store.set(JSON.stringify(session));
-        return session;
-      }
-    }
+  const { response, data } = await authRequest(
+    'token?grant_type=pkce',
+    { auth_code: code, code_verifier: attempt.verifier },
+    { url, anonKey, fetchImpl },
+  );
+  const session = response.ok ? parseSession(data) : null;
+  if (!session?.email) {
+    throw new CloudAuthError('No se pudo completar el acceso de Google. Vuelve a iniciar sesión con Google.', 'server');
   }
 
-  if (!accessToken || !refreshToken) {
-    throw new CloudAuthError('No se recibieron credenciales de Google.', 'server');
-  }
-
-  let userId = `google-${Date.now()}`;
-  let email: string | null = null;
-  try {
-    const userRes = await fetchImpl(`${url}/auth/v1/user`, {
-      headers: { apikey: anonKey, Authorization: `Bearer ${accessToken}` },
-    });
-    if (userRes.ok) {
-      const userData = (await userRes.json()) as { id?: string; email?: string } | null;
-      if (userData?.id) userId = userData.id;
-      if (userData?.email) email = userData.email;
-    }
-  } catch {
-    // Si la llamada falla, continuamos con los datos del token
-  }
-
-  const expiresAt = Math.floor(Date.now() / 1000) + (expiresIn ? Number(expiresIn) : 3600);
-  const session: CloudSession = { accessToken, refreshToken, userId, expiresAt };
-  if (email) session.email = email;
-
+  // Una renovación iniciada durante el acceso no debe sobrescribir la nueva cuenta.
+  await inFlight?.catch(() => undefined);
   await store.set(JSON.stringify(session));
+  await pendingStore.remove().catch(() => undefined);
   return session;
+}
+
+export async function signInWithGoogle(options: GoogleAuthOptions = {}): Promise<CloudSession | null> {
+  const url = (options.url ?? env.supabaseUrl).replace(/\/+$/, '');
+  const anonKey = options.anonKey ?? env.supabaseAnonKey;
+  if (!url || !anonKey) {
+    throw new CloudAuthError('Los servicios en la nube no están configurados.', 'not_configured');
+  }
+  if (!options.openAuthSession && isRunningInExpoGo()) {
+    throw new CloudAuthError('Google requiere una compilación instalada de AhorraTech para volver a la app.', 'not_configured');
+  }
+
+  const redirectUrl = getAuthRedirectUrl(options.redirectUrl);
+  const pendingStore = options.pendingStore ?? defaultGoogleStore;
+  const randomBytes = await getRandomBytesAsync(32);
+  const verifier = Array.from(randomBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const digest = await digestStringAsync(CryptoDigestAlgorithm.SHA256, verifier, { encoding: CryptoEncoding.BASE64 });
+  const challenge = digest.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  googleCompletion = undefined;
+  await pendingStore.set(JSON.stringify({ verifier, expiresAt: Date.now() + GOOGLE_ATTEMPT_MAX_AGE_MS, url }));
+  const params = new URLSearchParams({
+    provider: 'google',
+    redirect_to: redirectUrl,
+    code_challenge: challenge,
+    code_challenge_method: 's256',
+  });
+  const authUrl = url + '/auth/v1/authorize?' + params.toString();
+  if (Platform.OS === 'web' && !options.openAuthSession) {
+    window.location.assign(authUrl);
+    return null;
+  }
+
+  const openSession = options.openAuthSession ?? WebBrowser.openAuthSessionAsync;
+  const result = await openSession(authUrl, redirectUrl);
+  if (result.type === 'success' && result.url) {
+    return completeGoogleSignIn(readGoogleCallback(result.url, redirectUrl), options);
+  }
+
+  // En Android el navegador puede cerrarse mientras Expo Router procesa el mismo enlace.
+  const completion = getGoogleCompletion(pendingStore);
+  if (completion) return completion.promise;
+  throw new CloudAuthError('Inicio de sesión cancelado.', 'cancelled');
 }
 
 /** Inicia sesión con correo y contraseña. */
@@ -364,9 +426,8 @@ export async function signOutCloudSession(options: AuthOptions = {}): Promise<vo
     }
   }
   await store.remove().catch(() => undefined);
-}
-
-/** Descarta la sesión guardada (ej. tras un 401) para forzar una nueva. */
-export async function clearCloudSession(store: SessionStore = defaultStore): Promise<void> {
-  await store.remove().catch(() => undefined);
+  if (store === defaultStore) {
+    googleCompletion = undefined;
+    await defaultGoogleStore.remove().catch(() => undefined);
+  }
 }

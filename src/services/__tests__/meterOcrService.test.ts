@@ -1,5 +1,6 @@
 import { OcrError, parseOcrText, recognizeMeterReading } from '../ocr/meterOcrService';
 import { CloudAuthError } from '../cloud/supabaseAuth';
+import { reconcileReadings } from '../../../supabase/functions/ocr-meter/reading';
 
 const response = (body: unknown, status = 200) =>
   ({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) }) as unknown as Response;
@@ -10,10 +11,18 @@ const base = {
   url: 'https://demo.supabase.co',
   anonKey: 'anon',
   getSession: jest.fn(() => Promise.resolve(session)),
-  resetSession: jest.fn(() => Promise.resolve()),
 };
 
 describe('parseOcrText', () => {
+  it('conserva cero y los decimales hasta la precisión del medidor', () => {
+    expect(parseOcrText('{"is_meter":true,"kwh":0}').detectedKWh).toBe(0);
+    expect(parseOcrText('{"is_meter":true,"kwh":"0042,0135"}').detectedKWh).toBe(42.0135);
+  });
+
+  it.each(['{"kwh":123}', '{"is_meter":true,"kwh":"0x10"}', '{"is_meter":true,"kwh":10000000}'])(
+    'rechaza valores sin un medidor identificado o fuera del formato esperado: %s',
+    (text) => expect(() => parseOcrText(text)).toThrow(expect.objectContaining({ code: 'unreadable' }))
+  );
   it('lee kWh, serie y confianza', () => {
     expect(parseOcrText('{"is_meter":true,"kwh":12345.67,"serial":" CRE-123 ","confidence":97}')).toEqual({
       detectedKWh: 12345.67,
@@ -54,10 +63,38 @@ describe('parseOcrText', () => {
   });
 });
 
+describe('acuerdo de lecturas en la Edge Function', () => {
+  const analog = { status: 'reading', register: 'mechanical', digits: '001452.713', serial: '001-AX' };
+  const digital = { status: 'reading', register: 'obis_1_8_0', digits: '0000', serial: null };
+
+  it('conserva decimales y solo incluye el número de serie si coincide', () => {
+    expect(reconcileReadings(analog, { ...analog, digits: '1452.713', serial: '001-BX' })).toEqual({
+      is_meter: true, kwh: 1452.713, serial: null, meter_type: 'analog',
+    });
+    expect(reconcileReadings(digital, { ...digital, register: 'total_kwh' })).toMatchObject({
+      is_meter: true, kwh: 0, meter_type: 'digital',
+    });
+  });
+
+  it.each([
+    { ...analog, digits: '0014527' },
+    { ...analog, digits: '1452.?' },
+    { ...analog, register: 'voltage' },
+    { ...analog, register: 'total_kwh' },
+    { ...analog, status: 'unreadable' },
+    { status: 'not_a_meter' },
+  ])('pide revisión si la evidencia no concuerda: %o', (other) => {
+    expect(reconcileReadings(analog, other)).toEqual({ is_meter: true, kwh: null });
+  });
+
+  it('descarta una imagen cuando ambos análisis coinciden en que no muestra un medidor', () => {
+    expect(reconcileReadings({ status: 'not_a_meter' }, { status: 'not_a_meter' })).toEqual({ is_meter: false });
+  });
+});
+
 describe('recognizeMeterReading (Edge Function)', () => {
   beforeEach(() => {
     base.getSession.mockClear();
-    base.resetSession.mockClear();
   });
 
   it('sin Supabase configurado pide lectura manual', async () => {
@@ -73,7 +110,7 @@ describe('recognizeMeterReading (Edge Function)', () => {
     const r = await recognizeMeterReading({ ...base, fetchImpl });
     expect(r).toMatchObject({ detectedKWh: 100, model: 'm1' });
     const [url, init] = fetchImpl.mock.calls[0];
-    expect(url).toBe('https://demo.supabase.co/functions/v1/ocr-meter');
+    expect(url).toBe('https://demo.supabase.co/functions/v1/hyper-endpoint');
     expect(init.headers.Authorization).toBe('Bearer USER_JWT');
     expect(init.body).not.toMatch(/AIza|key/i);
   });
@@ -84,14 +121,14 @@ describe('recognizeMeterReading (Edge Function)', () => {
     expect(fetchImpl.mock.calls[0][0]).toBe('https://demo.supabase.co/functions/v1/hyper-endpoint');
   });
 
-  it('reintenta una vez con sesión nueva si el token fue rechazado', async () => {
+  it('reintenta una vez renovando la sesión si el token fue rechazado', async () => {
     const fetchImpl = jest
       .fn()
       .mockResolvedValueOnce(response({}, 401))
       .mockResolvedValueOnce(response({ text: '{"is_meter":true,"kwh":5}' }));
     const r = await recognizeMeterReading({ ...base, fetchImpl });
     expect(r.detectedKWh).toBe(5);
-    expect(base.resetSession).toHaveBeenCalledTimes(1);
+    expect(base.getSession.mock.calls).toEqual([[false], [true]]);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
@@ -139,7 +176,7 @@ describe('normalizeFunctionSlug', () => {
   it.each([
     [undefined, DEFAULT_OCR_FUNCTION],
     ['', DEFAULT_OCR_FUNCTION],
-    [' hyper-endpoint ', 'hyper-endpoint'],
+    [' ocr-meter ', 'ocr-meter'],
     ['../../otra', DEFAULT_OCR_FUNCTION],
     ['ocr meter', DEFAULT_OCR_FUNCTION],
   ])('%s → %s', (input, expected) => {

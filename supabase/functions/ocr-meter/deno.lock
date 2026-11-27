@@ -6,7 +6,8 @@
     "npm:@supabase/functions-js@2.118.0": "2.118.0",
     "npm:@supabase/postgrest-js@2.118.0": "2.118.0",
     "npm:@supabase/realtime-js@2.118.0": "2.118.0",
-    "npm:@supabase/storage-js@2.118.0": "2.118.0"
+    "npm:@supabase/storage-js@2.118.0": "2.118.0",
+    "npm:@supabase/supabase-js@2": "2.119.2"
   },
   "jsr": {
     "@supabase/supabase-js@2.118.0": {
@@ -27,8 +28,20 @@
         "tslib"
       ]
     },
+    "@supabase/auth-js@2.119.2": {
+      "integrity": "sha512-zWi7pGT6XIMWG0Ja5Unvsv9ixwgLTq/pnWNzGVwVXlr/onraf3v4VwepCFSlxGrvNyKRmhn7O6e4CHF1TJg73Q==",
+      "dependencies": [
+        "tslib"
+      ]
+    },
     "@supabase/functions-js@2.118.0": {
       "integrity": "sha512-4ofletPa/noKAU6KHeqsd3FztGzRPUEJRey1MKY0o+PIHaVePqRPShIXtl37gcVyIWaFM+zNg6r9zh0uUSFOSA==",
+      "dependencies": [
+        "tslib"
+      ]
+    },
+    "@supabase/functions-js@2.119.2": {
+      "integrity": "sha512-0pmNQRKahGbezgUV2m02l7j4t0Wdl7KMNNMWGCMe76beA7e1IfTPihtNssqWWw1IjqMDi0axoqLiDPzcdbPuGw==",
       "dependencies": [
         "tslib"
       ]
@@ -42,8 +55,21 @@
         "tslib"
       ]
     },
+    "@supabase/postgrest-js@2.119.2": {
+      "integrity": "sha512-Q5RIy5wD79jArQSID06JXqS9F+bKLcTr81Yz7hwk2qkMX4fWMru4HLvG3UvoY0FlQzjcjXqVba7+6GeaItq6UQ==",
+      "dependencies": [
+        "tslib"
+      ]
+    },
     "@supabase/realtime-js@2.118.0": {
       "integrity": "sha512-pzCIEWjqD5/xqEZQerpt+q9rsgYkcrkgCJgf0W2ULqC4fYUeB/p9CFa3t9vn+IVh6dMN9r4ZCE262lZvUC+Bfw==",
+      "dependencies": [
+        "@supabase/phoenix",
+        "tslib"
+      ]
+    },
+    "@supabase/realtime-js@2.119.2": {
+      "integrity": "sha512-1xHRbZ8RgKq8Qn50uNJMnBdkuzK35GQTo1hx2+bC3QvCxbzXnFkbmq2ZyT9xSjOCuLBfD5ve3ZKxJcbWefL3ow==",
       "dependencies": [
         "@supabase/phoenix",
         "tslib"
@@ -54,6 +80,23 @@
       "dependencies": [
         "iceberg-js",
         "tslib"
+      ]
+    },
+    "@supabase/storage-js@2.119.2": {
+      "integrity": "sha512-dbzPuYKYc3/HGz+cRXAK45zR5FWMEH6lr2Is13ZOExhOBCM3F0iO96Z9VuhlLA64vPLeSQP24O/jesWg1QY6fw==",
+      "dependencies": [
+        "iceberg-js",
+        "tslib"
+      ]
+    },
+    "@supabase/supabase-js@2.119.2": {
+      "integrity": "sha512-4HvF4G2DwdqjmwPBpz9RHnXWfdK0wSkw4yBhxe64CdeF8gdxsTF9WZuHFuNWtQnHllq71ZDyAghr4Q8nC0m/NA==",
+      "dependencies": [
+        "@supabase/auth-js@2.119.2",
+        "@supabase/functions-js@2.119.2",
+        "@supabase/postgrest-js@2.119.2",
+        "@supabase/realtime-js@2.119.2",
+        "@supabase/storage-js@2.119.2"
       ]
     },
     "iceberg-js@0.8.1": {

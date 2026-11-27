@@ -3,9 +3,9 @@ import { AppText } from '@/components/ui';
 import { makeStyles, radius, spacing } from '@/theme';
 
 const STEPS = [
-  'Enfoca de cerca los números del visor, evitando reflejos del sol o sombras.',
-  'En medidores de rodillos, el último número rojo se calcula como decimal.',
-  'En medidores digitales, espera a que la pantalla marque kWh (no fecha u hora).',
+  'Toma la foto de frente y de cerca, con todos los dígitos y su separador visibles.',
+  'Evita usar el flash si el vidrio refleja la luz.',
+  'En medidores digitales, espera el total de kWh o el código 1.8.0.',
 ];
 
 export function ScanSteps() {

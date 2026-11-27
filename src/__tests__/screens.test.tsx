@@ -1,9 +1,16 @@
-import { fireEvent, screen } from '@testing-library/react-native';
-import { Alert } from 'react-native';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
+import { Alert, Platform } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import { router, useLocalSearchParams } from 'expo-router';
 import DashboardScreen from '@/app/(tabs)/index';
 import LimitsScreen from '@/app/(tabs)/limits';
 import ScannerScreen from '@/app/(tabs)/scanner';
 import SettingsScreen from '@/app/(tabs)/settings';
+import AuthCallbackScreen from '@/app/auth/callback';
+import { isOcrConfigured } from '@/config/env';
+import { CloudAuthError, completeGoogleSignIn, readStoredSession, signInWithGoogle, signOutCloudSession } from '@/services/cloud/supabaseAuth';
+import { fetchHouseholdSettingsFromCloud } from '@/services/cloud/cloudSync';
+import { OcrError, recognizeMeterReading } from '@/services/ocr/meterOcrService';
 import { createInitialPersistedState } from '@/store/migrations';
 import { initialRuntimeState, useEnergyStore } from '@/store/useEnergyStore';
 import { renderWithProviders } from '@/test-utils/render';
@@ -13,16 +20,52 @@ jest.mock('expo-image-picker', () => ({
   requestMediaLibraryPermissionsAsync: jest.fn(() => Promise.resolve({ granted: true })),
   launchCameraAsync: jest.fn(),
   launchImageLibraryAsync: jest.fn(() => Promise.resolve({ canceled: true, assets: null })),
+  getPendingResultAsync: jest.fn(() => Promise.resolve(null)),
 }));
 
 jest.mock('@/config/env', () => ({
   env: { geminiApiKey: '', supabaseUrl: '', supabaseAnonKey: '' },
-  isOcrConfigured: () => false,
+  isOcrConfigured: jest.fn(() => false),
   isSupabaseConfigured: () => false,
   getSupabaseHost: () => null,
 }));
 
+jest.mock('@/services/ocr/prepareImage', () => ({
+  prepareImageForOcr: jest.fn(async () => ({ uri: 'file:///meter.jpg', base64: 'cGhvdG8=' })),
+}));
+
+jest.mock('@/services/ocr/meterOcrService', () => ({
+  ...jest.requireActual('@/services/ocr/meterOcrService'),
+  recognizeMeterReading: jest.fn(),
+}));
+
+jest.mock('@/services/cloud/supabaseAuth', () => ({
+  ...jest.requireActual('@/services/cloud/supabaseAuth'),
+  readStoredSession: jest.fn(async () => null),
+  completeGoogleSignIn: jest.fn(),
+  signInWithGoogle: jest.fn(),
+  signOutCloudSession: jest.fn(),
+}));
+
+jest.mock('@/services/cloud/cloudSync', () => ({
+  ...jest.requireActual('@/services/cloud/cloudSync'),
+  fetchHouseholdSettingsFromCloud: jest.fn(async () => null),
+}));
+
+const googleSession = { userId: 'google-user', email: 'casa@example.com', accessToken: 'a', refreshToken: 'r', expiresAt: 2e9 };
+
+function selectMeterPhoto() {
+  jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce({
+    canceled: false, assets: [{ uri: 'file:///original.heic', width: 3000, height: 4000 }],
+  });
+  jest.mocked(isOcrConfigured).mockReturnValueOnce(true);
+}
+
 beforeEach(() => {
+  jest.clearAllMocks();
+  jest.mocked(useLocalSearchParams).mockReturnValue({});
+  jest.mocked(readStoredSession).mockResolvedValue(null);
+  jest.mocked(fetchHouseholdSettingsFromCloud).mockResolvedValue(null);
   useEnergyStore.setState({ ...createInitialPersistedState(), ...initialRuntimeState, hasHydrated: true });
 });
 
@@ -89,6 +132,67 @@ describe('Escanear', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Descartar' }));
     expect(screen.queryByTestId('reading-review')).toBeNull();
   });
+
+  it('conserva la foto de galería y confirma los decimales antes de guardar', async () => {
+    selectMeterPhoto();
+    jest.mocked(recognizeMeterReading).mockResolvedValueOnce({
+      detectedKWh: 123.0135, meterSerial: '00172', confidence: null, model: 'test', durationMs: 100,
+    });
+    await renderWithProviders(<ScannerScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    const input = await screen.findByTestId('reading-input');
+    expect(input).toHaveProp('value', '123,0135');
+    expect(ImagePicker.launchImageLibraryAsync).toHaveBeenCalledWith(expect.objectContaining({ allowsEditing: false }));
+    expect(ImagePicker.requestMediaLibraryPermissionsAsync).not.toHaveBeenCalled();
+    expect(useEnergyStore.getState().captures).toHaveLength(0);
+    await fireEvent.press(screen.getByTestId('confirm-reading'));
+    expect(useEnergyStore.getState().captures[0]).toMatchObject({ detectedKWh: 123.0135, source: 'ocr' });
+  });
+
+  it('cuando la lectura retrocede pide escribirla antes de calibrar', async () => {
+    useEnergyStore.setState({ ledger: { meterKWh: 2000, cycleStartKWh: 1950, daily: {} } });
+    selectMeterPhoto();
+    jest.mocked(recognizeMeterReading).mockResolvedValueOnce({
+      detectedKWh: 182, confidence: 50, meterSerial: null, meterType: 'analog', model: 'test', durationMs: 100,
+    });
+    await renderWithProviders(<ScannerScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    expect(await screen.findByText(/La foto mostró 182 kWh/)).toBeOnTheScreen();
+    expect(screen.getByTestId('reading-input')).toHaveProp('value', '');
+    await fireEvent.press(screen.getByTestId('confirm-reading'));
+    expect(useEnergyStore.getState().ledger.meterKWh).toBe(2000);
+  });
+
+  it.each([
+    ['unreadable', 'Lectura sin confirmar', true],
+    ['not_a_meter', 'No parece un medidor eléctrico', false],
+    ['network', 'Lectura automática no disponible', true],
+  ] as const)('muestra el resultado apropiado cuando OCR responde %s', async (errorCode, title, manualEntry) => {
+    selectMeterPhoto();
+    jest.mocked(recognizeMeterReading).mockRejectedValueOnce(new OcrError('Prueba de lectura', errorCode));
+    await renderWithProviders(<ScannerScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    expect(await screen.findByText(title)).toBeOnTheScreen();
+    expect(Boolean(screen.queryByTestId('reading-input'))).toBe(manualEntry);
+  });
+
+  it('recupera la foto si Android recreó la actividad de la app', async () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'android');
+    try {
+      jest.mocked(ImagePicker.getPendingResultAsync).mockResolvedValueOnce({
+        canceled: false, assets: [{ uri: 'file:///pending.png', width: 1200, height: 1600 }],
+      });
+      jest.mocked(isOcrConfigured).mockReturnValueOnce(true);
+      jest.mocked(recognizeMeterReading).mockResolvedValueOnce({
+        detectedKWh: 42.7, meterSerial: null, confidence: null, model: 'test', durationMs: 100,
+      });
+      const view = await renderWithProviders(<ScannerScreen />);
+      expect(await screen.findByTestId('reading-input')).toHaveProp('value', '42,7');
+      await view.unmount();
+    } finally {
+      platform.restore();
+    }
+  });
 });
 
 describe('Ajustes', () => {
@@ -117,13 +221,79 @@ describe('Ajustes', () => {
     expect(screen.getByTestId('auth-password-input')).toBeOnTheScreen();
   });
 
+  it('muestra el error de Google junto al botón y permite reintentar', async () => {
+    jest.mocked(signInWithGoogle).mockRejectedValueOnce(new CloudAuthError('Revisa la redirección de Google', 'server'));
+    await renderWithProviders(<SettingsScreen />);
+    const google = screen.getByTestId('google-signin-btn');
+    await fireEvent.press(google);
+    expect(await screen.findByText('Revisa la redirección de Google')).toBeOnTheScreen();
+    expect(google).toBeEnabled();
+    expect(screen.queryByTestId('auth-email-input')).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: 'Cerrar aviso: Revisa la redirección de Google' }));
+    expect(screen.queryByText('Revisa la redirección de Google')).toBeNull();
+    jest.mocked(signInWithGoogle).mockImplementationOnce(async () => {
+      jest.mocked(readStoredSession).mockResolvedValue(googleSession);
+      return googleSession;
+    });
+    await fireEvent.press(google);
+    expect(await screen.findByText(googleSession.email)).toBeOnTheScreen();
+    expect(router.setParams).toHaveBeenCalledWith({ google: 'connected' });
+  });
+
+  it('restaura ajustes al regresar de Google', async () => {
+    jest.mocked(useLocalSearchParams).mockReturnValue({ google: 'connected' });
+    jest.mocked(readStoredSession).mockResolvedValue(googleSession);
+    jest.mocked(fetchHouseholdSettingsFromCloud).mockResolvedValue({ monthlyBudgetBs: 300, ratePerKWh: 0.97, billingCycleStartDay: 15 });
+    await renderWithProviders(<SettingsScreen />);
+    expect(await screen.findByText('Sesión iniciada con Google.')).toBeOnTheScreen();
+    await waitFor(() => expect(screen.getByTestId('rate-input')).toHaveProp('value', '0,97'));
+    expect(screen.getByText(googleSession.email)).toBeOnTheScreen();
+    expect(router.setParams).toHaveBeenCalledWith({ google: undefined });
+    await fireEvent.press(screen.getByRole('button', { name: 'Cerrar aviso: Sesión iniciada con Google.' }));
+    expect(screen.queryByText('Sesión iniciada con Google.')).toBeNull();
+  });
+
+  it('desvincula la cuenta de Google y vuelve a mostrar el acceso', async () => {
+    jest.mocked(readStoredSession).mockResolvedValue(googleSession);
+    jest.mocked(signOutCloudSession).mockImplementationOnce(async () => {
+      jest.mocked(readStoredSession).mockResolvedValue(null);
+    });
+    const confirmDialog = jest.spyOn(Alert, 'alert');
+    await renderWithProviders(<SettingsScreen />);
+    await fireEvent.press(await screen.findByTestId('sign-out-btn'));
+    const options = confirmDialog.mock.calls.at(-1)?.[2] ?? [];
+    await act(async () => options.find((item) => item.text === 'Cerrar sesión')?.onPress?.());
+    expect(signOutCloudSession).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId('google-signin-btn')).toBeOnTheScreen();
+  });
+
   it('reiniciar el ciclo pide confirmación', async () => {
     const alertSpy = jest.spyOn(Alert, 'alert');
     await renderWithProviders(<SettingsScreen />);
     await fireEvent.press(screen.getByRole('button', { name: 'Reiniciar ciclo de facturación' }));
     const buttons = alertSpy.mock.calls.at(-1)?.[2] ?? [];
-    buttons.find((b) => b.text === 'Reiniciar')?.onPress?.();
+    await act(async () => buttons.find((b) => b.text === 'Reiniciar')?.onPress?.());
     const { ledger } = useEnergyStore.getState();
     expect(ledger.meterKWh - ledger.cycleStartKWh).toBe(0);
+  });
+});
+
+describe('Retorno de Google', () => {
+  it('canjea el código y regresa a Ajustes', async () => {
+    jest.mocked(useLocalSearchParams).mockReturnValue({ code: 'one-time' });
+    jest.mocked(completeGoogleSignIn).mockResolvedValueOnce(googleSession);
+    await renderWithProviders(<AuthCallbackScreen />);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith({ pathname: '/(tabs)/settings', params: { google: 'connected' } }));
+    expect(completeGoogleSignIn).toHaveBeenCalledWith(expect.objectContaining({ code: 'one-time' }));
+  });
+
+  it('permite salir del retorno si Google negó el acceso', async () => {
+    jest.mocked(useLocalSearchParams).mockReturnValue({ '#': 'error=access_denied' });
+    jest.mocked(completeGoogleSignIn).mockRejectedValueOnce(new CloudAuthError('Acceso rechazado', 'server'));
+    await renderWithProviders(<AuthCallbackScreen />);
+    expect(await screen.findByText('Acceso rechazado')).toBeOnTheScreen();
+    expect(completeGoogleSignIn).toHaveBeenCalledWith(expect.objectContaining({ error: 'access_denied' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Volver a Ajustes' }));
+    expect(router.replace).toHaveBeenCalledWith('/(tabs)/settings');
   });
 });

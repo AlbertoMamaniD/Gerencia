@@ -1,141 +1,44 @@
-/**
- * Ruta de callback OAuth.
- * Supabase redirige aquí tras el login de Google con los tokens en el hash:
- *   ahorratech://auth/callback#access_token=...&refresh_token=...
- *
- * Esta pantalla extrae los tokens, guarda la sesión y navega al inicio.
- */
-import { useEffect, useRef } from 'react';
-import { ActivityIndicator, Platform, View, StyleSheet } from 'react-native';
-import { useLocalSearchParams, router } from 'expo-router';
-import * as Linking from 'expo-linking';
-import * as WebBrowser from 'expo-web-browser';
-import { env } from '@/config/env';
-import { SESSION_STORAGE_KEY } from '@/services/cloud/supabaseAuth';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as SecureStore from 'expo-secure-store';
-
-/** Guarda la sesión en el store correcto según plataforma. */
-async function storeSession(raw: string) {
-  if (Platform.OS === 'web') {
-    await AsyncStorage.setItem(SESSION_STORAGE_KEY, raw);
-  } else {
-    await SecureStore.setItemAsync(SESSION_STORAGE_KEY, raw);
-  }
-}
-
-function extractTokensFromUrl(url: string): {
-  accessToken: string | null;
-  refreshToken: string | null;
-  expiresIn: string | null;
-} {
-  // Los tokens pueden venir en el hash (#) o en query params (?)
-  const hashIdx = url.indexOf('#');
-  const queryIdx = url.indexOf('?');
-  const rawParams =
-    hashIdx !== -1
-      ? url.slice(hashIdx + 1)
-      : queryIdx !== -1
-        ? url.slice(queryIdx + 1)
-        : '';
-  const params = new URLSearchParams(rawParams);
-  return {
-    accessToken: params.get('access_token'),
-    refreshToken: params.get('refresh_token'),
-    expiresIn: params.get('expires_in'),
-  };
-}
+import { useEffect, useState } from 'react';
+import { ActivityIndicator } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { Screen } from '@/components/layout/Screen';
+import { Banner, Button } from '@/components/ui';
+import { completeGoogleSignIn } from '@/services/cloud/supabaseAuth';
+import { useTheme } from '@/theme';
 
 export default function AuthCallbackScreen() {
-  // Expo Router pasa el fragment como search params en algunos casos
-  const params = useLocalSearchParams<{
-    access_token?: string;
-    refresh_token?: string;
-    expires_in?: string;
+  const { code, error, error_code, '#': hash } = useLocalSearchParams<{
+    code?: string;
     error?: string;
+    error_code?: string;
+    '#': string;
   }>();
-
-  const handled = useRef(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const { colors } = useTheme();
 
   useEffect(() => {
-    if (handled.current) return;
-
-    const process = async () => {
-      handled.current = true;
-
-      let accessToken = params.access_token ?? null;
-      let refreshToken = params.refresh_token ?? null;
-      let expiresIn = params.expires_in ?? null;
-
-      // Si no vinieron como params, intenta leer la URL actual
-      if (!accessToken) {
-        try {
-          const url = await Linking.getInitialURL();
-          if (url) {
-            const extracted = extractTokensFromUrl(url);
-            accessToken = extracted.accessToken;
-            refreshToken = extracted.refreshToken;
-            expiresIn = extracted.expiresIn;
-          }
-        } catch {
-          // ignora
-        }
-      }
-
-      if (accessToken && refreshToken) {
-        const expiresAt = Math.floor(Date.now() / 1000) + (expiresIn ? Number(expiresIn) : 3600);
-        let userId = `google-${Date.now()}`;
-        let email: string | null = null;
-
-        try {
-          const userRes = await fetch(`${env.supabaseUrl}/auth/v1/user`, {
-            headers: { apikey: env.supabaseAnonKey, Authorization: `Bearer ${accessToken}` },
-          });
-          if (userRes.ok) {
-            const userData = (await userRes.json()) as { id?: string; email?: string } | null;
-            if (userData?.id) userId = userData.id;
-            if (userData?.email) email = userData.email;
-          }
-        } catch {
-          // Si falla la petición de usuario, continúa con tokens
-        }
-
-        const session = {
-          accessToken,
-          refreshToken,
-          expiresAt,
-          userId,
-          email,
-        };
-        await storeSession(JSON.stringify(session));
-      }
-
-      // Cierra la pestaña del navegador inmediatamente
-      try {
-        WebBrowser.dismissAuthSession();
-      } catch {
-        // ignora
-      }
-
-      // Navega a settings
-      router.replace('/(tabs)/settings');
-    };
-
-    void process();
-  }, [params]);
+    let active = true;
+    const fragment = new URLSearchParams(hash ?? '');
+    void completeGoogleSignIn({
+      code,
+      error: error ?? fragment.get('error') ?? undefined,
+      errorCode: error_code ?? fragment.get('error_code') ?? undefined,
+    }).then(() => {
+      if (active) router.replace({ pathname: '/(tabs)/settings', params: { google: 'connected' } });
+    }).catch((err: unknown) => {
+      if (active) setFailure(err instanceof Error ? err.message : 'No se pudo conectar con Google.');
+    });
+    return () => { active = false; };
+  }, [code, error, error_code, hash]);
 
   return (
-    <View style={styles.container}>
-      <ActivityIndicator size="large" color="#0E7490" />
-    </View>
+    <Screen>
+      {failure ? (
+        <>
+          <Banner tone="danger" title="Acceso con Google" message={failure} />
+          <Button label="Volver a Ajustes" onPress={() => router.replace('/(tabs)/settings')} />
+        </>
+      ) : <ActivityIndicator accessibilityLabel="Conectando con Google" size="large" color={colors.primary} />}
+    </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#061423',
-  },
-});

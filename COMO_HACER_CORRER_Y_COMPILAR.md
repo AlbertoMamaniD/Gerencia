@@ -24,7 +24,7 @@ EXPO_PUBLIC_SUPABASE_URL=https://tu_proyecto.supabase.co
 EXPO_PUBLIC_SUPABASE_ANON_KEY=tu_clave_anonima_de_supabase_aqui
 ```
 
-> **Nota:** La aplicación utiliza **Google Gemini 3.5 Flash** para el clasificador óptico y **Supabase** para la base de datos PostgreSQL y el almacenamiento de fotografías en el bucket `meter-photos`.
+> La lectura del medidor se procesa en una Edge Function de Supabase con Gemini. Las fotos confirmadas se respaldan en el bucket privado `meter-photos`.
 
 ---
 
@@ -107,18 +107,29 @@ Si necesitas reiniciar o verificar el esquema SQL completo, el archivo maestro s
 
 ---
 
-## 📸 5. Escáner Óptico de Medidor (OCR con IA Gemini 3.5 Flash)
+## 📸 5. Escáner óptico del medidor
 
 La pestaña **Escanear** permite fotografiar el medidor de luz de tu domicilio para registrar la lectura acumulada:
 
 1. Presiona **Tomar foto** o **Galería** (o **Ingresar lectura a mano**).
-2. **Filtro estricto anti-fraude:**
-   - Si fotografías un objeto cualquiera (un pie, ropa, piso o pantalla en negro), la IA **rechaza la foto de inmediato** y muestra una advertencia.
-   - No se generan lecturas ficticias.
-3. Si la foto contiene un display de medidor eléctrico real (digital o electromecánico):
-   - La IA extrae los **kWh acumulados** y el **número de serie**.
-   - Muestra la tarjeta de confirmación para que el usuario pueda verificar y editar antes de guardar.
-   - Al confirmar, calibra la lectura en el teléfono y respalda la fotografía en Supabase Storage si está configurado.
+2. Dos modelos leen la foto en paralelo. La app propone los kWh acumulados si los modelos coinciden. Si los dígitos o el registro quedan dudosos, toma otra foto o escribe el valor del visor.
+3. Compara la lectura con la foto antes de confirmar. Si el valor retrocede o salta más de 500 kWh, escribe la lectura que ves en el medidor para confirmar la calibración.
+
+### Despliegue en GERENCIA
+
+Los APK llaman a `hyper-endpoint`. Supabase empaqueta ese endpoint desde `supabase/functions/ocr-meter/index.ts` según `supabase/config.toml`. Configura `GEMINI_API_KEY` en **Edge Functions → Secrets**. Con la CLI de Supabase v3 autenticada, revisa primero la migración y luego publica la función.
+
+```powershell
+npx supabase db push --remote=hchigziyarizebvcqwub --dry-run
+npx supabase db push --remote=hchigziyarizebvcqwub
+npx supabase functions deploy hyper-endpoint --remote=hchigziyarizebvcqwub --use-api
+```
+
+### Inicio de sesión con Google
+
+- En **Supabase → Auth → URL Configuration**, agrega `ahorratech://auth/callback` a las URL de redirección. Si distribuyes la app web, agrega también la URL de ese sitio terminada en `/auth/callback`.
+- En el cliente OAuth web de **Google Cloud**, usa `https://hchigziyarizebvcqwub.supabase.co/auth/v1/callback` como URI de redirección autorizada.
+- Prueba en un APK de Vista previa o en una compilación propia de AhorraTech. Google usa el esquema `ahorratech` en el móvil y la app ahora incluye `expo-crypto`. En Windows, genera un APK nuevo con `npx eas-cli@latest build --platform android --profile preview`.
 
 ---
 

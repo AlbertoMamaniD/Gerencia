@@ -11,18 +11,22 @@ export const DEFAULT_OCR_FUNCTION = 'ocr-meter';
 
 const FALLBACK_SUPABASE_URL = 'https://hchigziyarizebvcqwub.supabase.co';
 const FALLBACK_SUPABASE_ANON_KEY = 'sb_publishable_6ZqtKkD9sVigU0jOLit1hg_7WMMhQxi';
+const supabaseUrl = (process.env.EXPO_PUBLIC_SUPABASE_URL || FALLBACK_SUPABASE_URL).trim().replace(/\/+$/, '');
 
 /** Acepta solo slugs válidos (letras, números, guiones); si no, usa el valor por defecto. */
-export function normalizeFunctionSlug(value: string | undefined): string {
+export function normalizeFunctionSlug(value: string | undefined, fallback = DEFAULT_OCR_FUNCTION): string {
   const slug = (value ?? '').trim();
-  return /^[a-z0-9][a-z0-9_-]{0,62}$/i.test(slug) ? slug : DEFAULT_OCR_FUNCTION;
+  return /^[a-z0-9][a-z0-9_-]{0,62}$/i.test(slug) ? slug : fallback;
 }
 
 export const env = {
-  supabaseUrl: (process.env.EXPO_PUBLIC_SUPABASE_URL || FALLBACK_SUPABASE_URL).trim().replace(/\/+$/, ''),
+  supabaseUrl,
   supabaseAnonKey: (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || FALLBACK_SUPABASE_ANON_KEY).trim(),
-  /** Nombre (slug) de la Edge Function de OCR. */
-  ocrFunction: normalizeFunctionSlug(process.env.EXPO_PUBLIC_OCR_FUNCTION),
+  /** Ruta de la función desplegada en el proyecto GERENCIA. */
+  ocrFunction: normalizeFunctionSlug(
+    process.env.EXPO_PUBLIC_OCR_FUNCTION,
+    supabaseUrl === FALLBACK_SUPABASE_URL ? 'hyper-endpoint' : DEFAULT_OCR_FUNCTION,
+  ),
 };
 
 export function isSupabaseConfigured(): boolean {

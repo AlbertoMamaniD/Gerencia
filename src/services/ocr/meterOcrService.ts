@@ -5,7 +5,8 @@
  */
 
 import { env } from '@/config/env';
-import { clearCloudSession, CloudAuthError, CloudSession, getCloudSession } from '@/services/cloud/supabaseAuth';
+import { LIMITS } from '@/domain/validation';
+import { CloudAuthError, CloudSession, getCloudSession } from '@/services/cloud/supabaseAuth';
 
 export type OcrErrorCode =
   | 'not_configured'
@@ -13,6 +14,8 @@ export type OcrErrorCode =
   | 'unreadable'
   | 'quota'
   | 'too_large'
+  | 'invalid_image'
+  | 'unauthorized'
   | 'timeout'
   | 'network'
   | 'server';
@@ -65,9 +68,10 @@ export function parseOcrText(text: unknown): Omit<OcrScanResult, 'model' | 'dura
     typeof parsed.kwh === 'string'
       ? parsed.kwh.replace(/\s+/g, '').replace(',', '.')
       : parsed.kwh;
-  const kwh = typeof kwhRaw === 'string' ? Number(kwhRaw) : kwhRaw;
-  if (typeof kwh !== 'number' || !Number.isFinite(kwh) || kwh <= 0 || kwh >= 100_000_000) {
-    throw new OcrError('No se pudieron leer los números del medidor. Acércate y evita reflejos.', 'unreadable');
+  const kwh = typeof kwhRaw === 'string' && /^\d+(?:\.\d{1,4})?$/.test(kwhRaw) ? Number(kwhRaw) : kwhRaw;
+  const { min, max } = LIMITS.meterReadingKWh;
+  if (parsed.is_meter !== true || typeof kwh !== 'number' || !Number.isFinite(kwh) || kwh < min || kwh > max) {
+    throw new OcrError('Toma otra foto de frente, con los números y la unidad kWh visibles y sin reflejos. También puedes escribir la lectura.', 'unreadable');
   }
 
   const serial =
@@ -79,7 +83,7 @@ export function parseOcrText(text: unknown): Omit<OcrScanResult, 'model' | 'dura
       : undefined;
 
   return {
-    detectedKWh: Math.round(kwh * 100) / 100,
+    detectedKWh: kwh,
     meterSerial: serial,
     confidence: normalizeConfidence(parsed.confidence),
     ...(meterType ? { meterType } : {}),
@@ -93,14 +97,18 @@ interface RecognizeOptions {
   anonKey?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
-  /** Slug de la Edge Function (por defecto EXPO_PUBLIC_OCR_FUNCTION u "ocr-meter"). */
+  /** Permite indicar un slug distinto de EXPO_PUBLIC_OCR_FUNCTION. */
   functionName?: string;
-  getSession?: () => Promise<CloudSession>;
-  resetSession?: () => Promise<void>;
+  getSession?: (forceRefresh?: boolean) => Promise<CloudSession>;
 }
 
 function errorForStatus(status: number, errorKey?: string): OcrError {
   switch (status) {
+    case 400:
+    case 415:
+      return new OcrError('La foto no se pudo abrir. Toma otra o elige una diferente.', 'invalid_image');
+    case 401:
+      return new OcrError('No se pudo validar tu acceso. Vuelve a iniciar sesión en Ajustes o escribe la lectura.', 'unauthorized');
     case 404:
     case 503:
       return new OcrError(`La lectura automática aún no está activada en el servidor. ${MANUAL_HINT}`, 'not_configured');
@@ -111,6 +119,8 @@ function errorForStatus(status: number, errorKey?: string): OcrError {
         return new OcrError(`El servicio de IA está con alta demanda temporalmente. Espera unos segundos o ${MANUAL_HINT.toLowerCase()}`, 'quota');
       }
       return new OcrError(`Alcanzaste el límite de lecturas automáticas por hoy. ${MANUAL_HINT}`, 'quota');
+    case 504:
+      return new OcrError('El análisis tardó demasiado. Intenta otra vez o escribe la lectura.', 'timeout');
     default:
       return new OcrError(`El servicio de lectura respondió con error ${status}. ${MANUAL_HINT}`, 'server');
   }
@@ -125,8 +135,7 @@ export async function recognizeMeterReading(options: RecognizeOptions): Promise<
     timeoutMs = DEFAULT_TIMEOUT_MS,
     fetchImpl = fetch,
     functionName = env.ocrFunction,
-    getSession = () => getCloudSession(),
-    resetSession = () => clearCloudSession(),
+    getSession = (forceRefresh) => getCloudSession({ forceRefresh }),
   } = options;
 
   if (!url || !anonKey) {
@@ -138,13 +147,16 @@ export async function recognizeMeterReading(options: RecognizeOptions): Promise<
 
   const startedAt = Date.now();
 
-  const call = async (): Promise<Response> => {
+  const call = async (forceRefresh: boolean) => {
     let session: CloudSession;
     try {
-      session = await getSession();
+      session = await getSession(forceRefresh);
     } catch (err) {
       if (err instanceof CloudAuthError && err.code === 'network') {
         throw new OcrError('Sin conexión a internet. Revisa tus datos o Wi-Fi.', 'network');
+      }
+      if (err instanceof CloudAuthError && err.code === 'anonymous_disabled') {
+        throw new OcrError('Inicia sesión en Ajustes para usar el escáner o escribe la lectura.', 'unauthorized');
       }
       throw new OcrError(`No se pudo conectar con el servicio de lectura. ${MANUAL_HINT}`, 'not_configured');
     }
@@ -152,7 +164,7 @@ export async function recognizeMeterReading(options: RecognizeOptions): Promise<
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      return await fetchImpl(`${url}/functions/v1/${functionName}`, {
+      const response = await fetchImpl(`${url}/functions/v1/${functionName}`, {
         method: 'POST',
         headers: {
           apikey: anonKey,
@@ -162,8 +174,13 @@ export async function recognizeMeterReading(options: RecognizeOptions): Promise<
         body: JSON.stringify({ image: base64Image, mimeType }),
         signal: controller.signal,
       });
+      const body = await response.json().catch((error: unknown) => {
+        if (controller.signal.aborted) throw error;
+        return null;
+      }) as { error?: string; text?: unknown; model?: unknown } | null;
+      return { response, body };
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
         throw new OcrError('La lectura tardó demasiado. Revisa tu conexión e intenta otra vez.', 'timeout');
       }
       throw new OcrError('Sin conexión a internet. Revisa tus datos o Wi-Fi.', 'network');
@@ -172,18 +189,15 @@ export async function recognizeMeterReading(options: RecognizeOptions): Promise<
     }
   };
 
-  let response = await call();
+  let { response, body } = await call(false);
   if (response.status === 401) {
-    // Sesión revocada o vencida: se reintenta una vez con una sesión nueva.
-    await resetSession();
-    response = await call();
+    // Renueva la credencial sin abandonar la cuenta vinculada.
+    ({ response, body } = await call(true));
   }
   if (!response.ok) {
-    const errorBody = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw errorForStatus(response.status, errorBody?.error);
+    throw errorForStatus(response.status, body?.error);
   }
 
-  const body = (await response.json().catch(() => null)) as { text?: unknown; model?: unknown } | null;
   const result = parseOcrText(body?.text);
   return {
     ...result,

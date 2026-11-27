@@ -152,9 +152,9 @@ CREATE TABLE IF NOT EXISTS public.meter_scans (
     unit_id UUID REFERENCES public.meter_units(id) ON DELETE CASCADE,
     performed_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
     photo_url TEXT NOT NULL,                     -- URL en Supabase Storage
-    detected_kwh NUMERIC(10, 2) NOT NULL,        -- Lectura extraída por Gemini Vision
-    hardware_kwh NUMERIC(10, 2) NOT NULL,        -- Lo que marcaba el PZEM en ese instante
-    difference_kwh NUMERIC(10, 2) NOT NULL,      -- Desfase para calibración
+    detected_kwh NUMERIC(12, 4) NOT NULL,        -- Lectura confirmada del medidor
+    hardware_kwh NUMERIC(12, 4) NOT NULL,        -- Lectura anterior en la app
+    difference_kwh NUMERIC(12, 4) NOT NULL,      -- Desfase para calibración
     meter_serial VARCHAR(50),                    -- Nº de serie físico
     ocr_confidence NUMERIC(5, 2) DEFAULT 98.0,
     status VARCHAR(20) DEFAULT 'calibrated' CHECK (status IN ('pending', 'calibrated', 'rejected')),

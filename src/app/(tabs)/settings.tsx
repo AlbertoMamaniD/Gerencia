@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, AppState, View } from 'react-native';
 import Constants from 'expo-constants';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Screen } from '@/components/layout/Screen';
 import { ScreenHeader } from '@/components/layout/ScreenHeader';
 import {
@@ -18,6 +18,7 @@ import {
 } from '@/components/ui';
 import { validateCycleStartDay, validateRate } from '@/domain/validation';
 import {
+  CloudAuthError,
   readStoredSession,
   signInWithEmail,
   signInWithGoogle,
@@ -39,6 +40,7 @@ const TARIFF_PRESETS = [
 export default function SettingsScreen() {
   const styles = useStyles();
   const { colors } = useTheme();
+  const { google } = useLocalSearchParams<{ google?: string }>();
 
   const budget = useEnergyStore((s) => s.budget);
   const themePreference = useEnergyStore((s) => s.themePreference);
@@ -63,10 +65,8 @@ export default function SettingsScreen() {
 
   const refreshSession = useCallback(() => {
     void readStoredSession().then((session) => {
-      if (session?.email) {
-        setUserEmail(session.email);
-        setShowAuthForm(false);
-      }
+      setUserEmail(session?.email ?? null);
+      if (session?.email) setShowAuthForm(false);
     });
   }, []);
 
@@ -85,6 +85,30 @@ export default function SettingsScreen() {
       refreshSession();
     }, [refreshSession])
   );
+
+  useEffect(() => {
+    if (google !== 'connected') return;
+    router.setParams({ google: undefined });
+    void readStoredSession().then(async (session) => {
+      if (!session?.email) return;
+      setUserEmail(session.email);
+      setShowAuthForm(false);
+      setAuthError(null);
+      setMessage('Sesión iniciada con Google.');
+
+      const cloud = await fetchHouseholdSettingsFromCloud({ getSession: async () => session });
+      const current = await readStoredSession();
+      if (cloud && current?.userId === session.userId) {
+        updateBudget({
+          monthlyBudgetBs: cloud.monthlyBudgetBs,
+          ratePerKWh: cloud.ratePerKWh,
+          billingCycleStartDay: cloud.billingCycleStartDay,
+        }, { syncToCloud: false });
+        setRateText(toInputValue(cloud.ratePerKWh));
+        setDayText(String(cloud.billingCycleStartDay));
+      }
+    });
+  }, [google, updateBudget]);
 
   const rateResult = validateRate(rateText);
   const dayResult = validateCycleStartDay(dayText);
@@ -107,32 +131,12 @@ export default function SettingsScreen() {
     setAuthError(null);
     try {
       const session = await signInWithGoogle();
-      if (session.email) {
-        setUserEmail(session.email);
-      }
-      flash('Sesión iniciada con Google. Tu medidor está sincronizado.');
-      setShowAuthForm(false);
-
-      void syncCloudSettings();
-      const cloud = await fetchHouseholdSettingsFromCloud();
-      if (cloud) {
-        updateBudget({
-          monthlyBudgetBs: cloud.monthlyBudgetBs,
-          ratePerKWh: cloud.ratePerKWh,
-          billingCycleStartDay: cloud.billingCycleStartDay,
-        });
+      if (session) {
+        setUserEmail(session.email ?? null);
+        router.setParams({ google: 'connected' });
       }
     } catch (err) {
-      if (err instanceof Error && (err.message.includes('cancelado') || err.message.includes('cancel'))) {
-        const saved = await readStoredSession();
-        if (saved) {
-          if (saved.email) setUserEmail(saved.email);
-          flash('Sesión iniciada con Google. Tu medidor está sincronizado.');
-          setShowAuthForm(false);
-          void syncCloudSettings();
-          return;
-        }
-      }
+      if (err instanceof CloudAuthError && err.code === 'cancelled') return;
       setAuthError(err instanceof Error ? err.message : 'Error al conectar con Google.');
     } finally {
       setAuthLoading(false);
@@ -299,6 +303,9 @@ export default function SettingsScreen() {
               disabled={authLoading}
               testID="google-signin-btn"
             />
+            {authError ? (
+              <Banner tone="danger" title={authError} onDismiss={() => setAuthError(null)} />
+            ) : null}
 
             {!showAuthForm ? (
               <Button
@@ -342,10 +349,6 @@ export default function SettingsScreen() {
                   helperText={authMode === 'signup' ? 'Mínimo 6 caracteres.' : undefined}
                   testID="auth-password-input"
                 />
-
-                {authError ? (
-                  <Banner tone="danger" title={authError} onDismiss={() => setAuthError(null)} />
-                ) : null}
 
                 <View style={styles.authButtonsRow}>
                   <Button

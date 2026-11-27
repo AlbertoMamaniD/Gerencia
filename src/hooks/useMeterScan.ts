@@ -4,8 +4,8 @@
  * La lectura siempre se confirma (y puede corregirse) antes de calibrar.
  */
 
-import { useCallback, useRef, useState } from 'react';
-import { Linking } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Linking, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { isOcrConfigured, isSupabaseConfigured } from '@/config/env';
 import { calculateCostBs, roundTo } from '@/domain/billing';
@@ -48,7 +48,7 @@ export function useMeterScan() {
     // Siempre se reduce y convierte a JPEG: menos datos y cumple el límite del bucket (JPEG ≤ 5 MB).
     let prepared: PreparedImage;
     try {
-      prepared = await prepareImageForOcr(asset.uri, asset.width);
+      prepared = await prepareImageForOcr(asset.uri, asset.width, asset.height);
     } catch {
       if (id !== requestId.current) return;
       setState({
@@ -82,35 +82,47 @@ export function useMeterScan() {
       if (id !== requestId.current) return;
       vibrate('warning');
       const message = err instanceof Error ? err.message : 'No se pudo procesar la imagen.';
-      if (err instanceof OcrError && (err.code === 'not_a_meter' || err.code === 'unreadable')) {
-        // Conviene tomar otra foto.
-        const title = err.code === 'not_a_meter' ? 'No es un medidor' : 'No se pudo leer el medidor';
-        setState({ phase: 'idle', imageUri: prepared.uri, result: null, feedback: { tone: 'danger', title, message } });
+      if (err instanceof OcrError && (err.code === 'not_a_meter' || err.code === 'invalid_image')) {
+        const title = err.code === 'not_a_meter' ? 'No parece un medidor eléctrico' : 'Foto incompatible';
+        setState({ ...INITIAL, feedback: { tone: 'warning', title, message } });
         return;
       }
-      // Servicio no disponible, sin cuota o sin red: se conserva la foto y se pasa a ingreso manual.
+      // Conserva la foto para que el usuario pueda leer el visor al ingresar el valor.
       setState({
         phase: 'review',
         imageUri: prepared.uri,
         result: null,
-        feedback: { tone: 'warning', title: 'Lectura automática no disponible', message },
+        feedback: {
+          tone: 'warning',
+          title: err instanceof OcrError && err.code === 'unreadable' ? 'Lectura sin confirmar' : 'Lectura automática no disponible',
+          message,
+        },
       });
     }
   }, []);
 
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    let active = true;
+    void ImagePicker.getPendingResultAsync().then((pending) => {
+      if (!active || requestId.current !== 0) return;
+      if (pending && 'assets' in pending && pending.assets?.[0]) void analyze(pending.assets[0]);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [analyze]);
+
   const pick = useCallback(
     async (source: 'camera' | 'library') => {
       try {
-        const permission =
-          source === 'camera'
-            ? await ImagePicker.requestCameraPermissionsAsync()
-            : await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!permission.granted) {
+        const permission = source === 'camera' && Platform.OS !== 'web'
+          ? await ImagePicker.requestCameraPermissionsAsync()
+          : null;
+        if (permission && !permission.granted) {
           setState((s) => ({
             ...s,
             feedback: {
               tone: 'warning',
-              title: source === 'camera' ? 'Permiso de cámara necesario' : 'Permiso de fotos necesario',
+              title: 'Permiso de cámara necesario',
               message: 'Actívalo en los ajustes del teléfono para fotografiar el medidor.',
               action: permission.canAskAgain ? undefined : 'open-settings',
             },
@@ -118,7 +130,7 @@ export function useMeterScan() {
           return;
         }
 
-        const options: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], quality: 1, allowsEditing: true };
+        const options: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], quality: 1, allowsEditing: false };
         const picked =
           source === 'camera'
             ? await ImagePicker.launchCameraAsync(options)
@@ -164,8 +176,8 @@ export function useMeterScan() {
       if (imageUri && isSupabaseConfigured()) {
         const upload = await uploadMeterScan(imageUri, {
           detectedKWh: readingKWh,
-          previousKWh: roundTo(previousKWh, 2),
-          differenceKWh: roundTo(readingKWh - previousKWh, 2),
+          previousKWh: roundTo(previousKWh, 4),
+          differenceKWh: roundTo(readingKWh - previousKWh, 4),
           meterSerial: result?.meterSerial ?? null,
           confidence: result?.confidence ?? null,
         });
@@ -181,7 +193,7 @@ export function useMeterScan() {
         timestamp: Date.now(),
         meterSerial: result?.meterSerial ?? null,
         confidence: result?.confidence ?? null,
-        source: result && Math.abs(result.detectedKWh - readingKWh) < 0.005 ? 'ocr' : 'manual',
+        source: result && result.detectedKWh === readingKWh ? 'ocr' : 'manual',
         cloudSynced,
       });
 

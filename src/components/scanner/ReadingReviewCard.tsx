@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { View } from 'react-native';
 import { AppText, Badge, Button, Card, SectionHeader, TextField } from '@/components/ui';
 import { calculateCostBs } from '@/domain/billing';
+import { MAX_PLAUSIBLE_DELTA_KWH } from '@/domain/meter';
 import { validateMeterReading } from '@/domain/validation';
 import { OcrScanResult } from '@/services/ocr/meterOcrService';
 import { formatEnergy, formatNumber, toInputValue } from '@/utils/formatters';
@@ -21,7 +22,9 @@ export const LOW_CONFIDENCE_PCT = 80;
 /** El usuario revisa (y puede corregir) la lectura antes de calibrar. */
 export function ReadingReviewCard({ result, currentMeterKWh, ratePerKWh, saving, onConfirm, onDiscard }: ReadingReviewCardProps) {
   const styles = useStyles();
-  const [text, setText] = useState(result ? toInputValue(result.detectedKWh) : '');
+  const scanDelta = result ? result.detectedKWh - currentMeterKWh : 0;
+  const unusualScan = !!result && currentMeterKWh > 0 && (scanDelta < 0 || scanDelta > MAX_PLAUSIBLE_DELTA_KWH);
+  const [text, setText] = useState(result && !unusualScan ? toInputValue(result.detectedKWh, 4) : '');
   const [touched, setTouched] = useState(false);
 
   const validation = validateMeterReading(text);
@@ -54,6 +57,11 @@ export function ReadingReviewCard({ result, currentMeterKWh, ratePerKWh, saving,
       {lowConfidence ? (
         <AppText variant="small" tone="warning">
           La foto no se leyó con claridad. Verifica cada dígito antes de confirmar.
+        </AppText>
+      ) : null}
+      {unusualScan ? (
+        <AppText variant="small" tone="warning">
+          La foto mostró {toInputValue(result.detectedKWh, 4)} kWh. Compara con la lectura anterior y escribe el valor que ves en el medidor.
         </AppText>
       ) : null}
 

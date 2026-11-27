@@ -7,7 +7,16 @@ INSERT INTO auth.users VALUES ('11111111-1111-1111-1111-111111111111'), ('222222
 SET ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
 INSERT INTO public.meter_scans (photo_url, detected_kwh, hardware_kwh, difference_kwh)
-VALUES ('11111111-1111-1111-1111-111111111111/meter_a.jpg', 120, 100, 20);
+VALUES ('11111111-1111-1111-1111-111111111111/meter_a.jpg', 120.0135, 100.0001, 20.0134);
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.meter_scans
+    WHERE detected_kwh = 120.0135 AND hardware_kwh = 100.0001 AND difference_kwh = 20.0134
+  ) THEN
+    RAISE EXCEPTION 'FALLO: el respaldo alteró los decimales de la lectura';
+  END IF;
+  RAISE NOTICE 'OK: el respaldo conserva los cuatro decimales de la lectura';
+END $$;
 INSERT INTO storage.objects (bucket_id, name) VALUES ('meter-photos', '11111111-1111-1111-1111-111111111111/meter_a.jpg');
 SELECT 'A ve sus filas: ' || count(*) FROM public.meter_scans;
 SELECT 'cuota A (1..3): ' || public.consume_ocr_quota(2) || ',' || public.consume_ocr_quota(2) || ',' || public.consume_ocr_quota(2);

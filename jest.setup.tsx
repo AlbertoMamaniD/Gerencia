@@ -58,11 +58,12 @@ jest.mock('expo-router', () => ({
   router: {
     push: jest.fn(),
     replace: jest.fn(),
+    setParams: jest.fn(),
     back: jest.fn(),
   },
   useFocusEffect: (cb: () => void) => {
     cb();
   },
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: jest.fn(() => ({})),
   Link: ({ children }: { children: React.ReactNode }) => children,
 }));

@@ -1,5 +1,6 @@
 import {
   CloudAuthError,
+  completeGoogleSignIn,
   getCloudSession,
   readStoredSession,
   signInWithEmail,
@@ -7,6 +8,22 @@ import {
   signOutCloudSession,
   signUpWithEmail,
 } from '../cloud/supabaseAuth';
+
+jest.mock('expo-crypto', () => ({
+  getRandomBytesAsync: async () => new Uint8Array(32).fill(15),
+  digestStringAsync: async () => '+/challenge=',
+  CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+  CryptoEncoding: { BASE64: 'base64' },
+}));
+
+jest.mock('expo-secure-store', () => {
+  const values = new Map<string, string>();
+  return {
+    getItemAsync: async (key: string) => values.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => { values.set(key, value); },
+    deleteItemAsync: async (key: string) => { values.delete(key); },
+  };
+});
 
 const res = (status: number, body: unknown) =>
   ({ ok: status < 300, status, json: () => Promise.resolve(body) }) as unknown as Response;
@@ -72,6 +89,16 @@ describe('getCloudSession', () => {
     expect(fetchImpl.mock.calls[0][0]).toContain('grant_type=refresh_token');
     expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({ refresh_token: 'r-old' });
     expect(s.accessToken).toBe('jwt-u1');
+  });
+
+  it('renueva el token de la cuenta vinculada cuando la Edge Function lo rechaza', async () => {
+    const store = memoryStore(JSON.stringify(tokens('google-user', NOW + 3600, 'casa@example.com')));
+    const fetchImpl = jest.fn().mockResolvedValue(res(200, tokens('google-user', NOW + 7200, 'casa@example.com')));
+    await expect(getCloudSession({ ...opts(fetchImpl, store), forceRefresh: true })).resolves.toMatchObject({
+      userId: 'google-user', email: 'casa@example.com', expiresAt: NOW + 7200,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0][0]).toContain('grant_type=refresh_token');
   });
 
   it('si el refresh token fue revocado crea una identidad nueva', async () => {
@@ -152,29 +179,78 @@ describe('signInWithEmail y signUpWithEmail', () => {
 
   it('inicia sesión con Google procesando la URL de callback', async () => {
     const store = memoryStore();
-    const fetchImpl = jest.fn().mockResolvedValue(res(200, { id: 'u-google', email: 'google@gmail.com' }));
+    const pendingStore = memoryStore();
+    const fetchImpl = jest.fn().mockResolvedValue(res(200, tokens('u-google', NOW + 3600, 'google@gmail.com')));
     const openAuthSession = jest.fn().mockResolvedValue({
       type: 'success',
-      url: 'ahorratech://auth/callback#access_token=jwt-g&refresh_token=rt-g&expires_in=3600',
+      url: 'ahorratech://auth/callback?code=one-time-code',
     });
     const s = await signInWithGoogle({
       ...opts(fetchImpl, store),
+      pendingStore,
       openAuthSession,
     });
-    expect(s.userId).toBe('u-google');
-    expect(s.email).toBe('google@gmail.com');
+    expect(s).toMatchObject({ userId: 'u-google', email: 'google@gmail.com' });
     expect(JSON.parse(store.peek() ?? '{}').email).toBe('google@gmail.com');
+    const [authorizeUrl, redirect] = openAuthSession.mock.calls[0];
+    expect(redirect).toBe('ahorratech://auth/callback');
+    expect(authorizeUrl).toContain('code_challenge=-_challenge&code_challenge_method=s256');
+    expect(fetchImpl.mock.calls[0][0]).toContain('/auth/v1/token?grant_type=pkce');
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
+      auth_code: 'one-time-code',
+      code_verifier: '0f'.repeat(32),
+    });
+    expect(pendingStore.peek()).toBeNull();
   });
 
   it('cancela el flujo de Google si el usuario cierra el navegador', async () => {
-    const store = memoryStore();
+    const store = memoryStore(JSON.stringify(tokens('anonymous')));
     const fetchImpl = jest.fn();
     const openAuthSession = jest.fn().mockResolvedValue({ type: 'dismiss' });
     await expect(
       signInWithGoogle({
         ...opts(fetchImpl, store),
+        pendingStore: memoryStore(),
         openAuthSession,
       })
     ).rejects.toThrow('Inicio de sesión cancelado.');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect((await readStoredSession(store))?.userId).toBe('anonymous');
+  });
+
+  it('completa el callback una sola vez si lo reciben el navegador y la ruta', async () => {
+    const store = memoryStore();
+    const pendingStore = memoryStore();
+    const fetchImpl = jest.fn().mockResolvedValue(res(200, tokens('google', NOW + 3600, 'g@example.com')));
+    const options = { ...opts(fetchImpl, store), pendingStore };
+    const openAuthSession = jest.fn(async () => {
+      await completeGoogleSignIn({ code: 'shared-code' }, options);
+      return { type: 'success', url: 'ahorratech://auth/callback?code=shared-code' };
+    });
+    await expect(signInWithGoogle({ ...options, openAuthSession })).resolves.toMatchObject({ userId: 'google' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechaza un código si la app no inició el acceso', async () => {
+    const fetchImpl = jest.fn();
+    await expect(completeGoogleSignIn({ code: 'unsolicited' }, {
+      ...opts(fetchImpl, memoryStore()), pendingStore: memoryStore(),
+    })).rejects.toThrow('Vuelve a iniciar sesión con Google.');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('recupera la sesión de Google de SecureStore y la quita al cerrar sesión', async () => {
+    const config = {
+      url: 'https://demo.supabase.co', anonKey: 'anon',
+      fetchImpl: jest.fn().mockResolvedValue(res(200, tokens('secure-user', NOW + 3600, 'g@example.com'))),
+    };
+    await signInWithGoogle({
+      ...config,
+      openAuthSession: async () => ({ type: 'success', url: 'ahorratech://auth/callback?code=secure-code' }),
+    });
+    expect(await readStoredSession()).toMatchObject({ userId: 'secure-user' });
+    await signOutCloudSession(config);
+    expect(await readStoredSession()).toBeNull();
+    await expect(completeGoogleSignIn({ code: 'secure-code' }, config)).rejects.toThrow('Vuelve a iniciar sesión con Google.');
   });
 });

@@ -41,7 +41,7 @@ export function Viewfinder({ imageUri, processing }: ViewfinderProps) {
       accessibilityLabel={processing ? 'Analizando la foto del medidor' : imageUri ? 'Foto del medidor seleccionada' : 'Aún no hay foto'}
     >
       {imageUri ? (
-        <Image source={{ uri: imageUri }} style={styles.image} resizeMode="cover" />
+        <Image source={{ uri: imageUri }} style={styles.image} resizeMode="contain" />
       ) : (
         <View style={styles.placeholder}>
           <Icon name="camera-outline" size={40} color={colors.primary} />
