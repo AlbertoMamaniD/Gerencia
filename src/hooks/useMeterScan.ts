@@ -1,6 +1,6 @@
 /**
  * Flujo del escáner de medidor:
- *   foto → (OCR si está configurado) → revisión por el usuario → calibración + respaldo en la nube.
+ *   foto → recorte opcional → OCR → revisión → calibración y respaldo.
  * La lectura siempre se confirma (y puede corregirse) antes de calibrar.
  */
 
@@ -9,51 +9,71 @@ import { Linking, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { isOcrConfigured, isSupabaseConfigured } from '@/config/env';
 import { calculateCostBs, roundTo } from '@/domain/billing';
-import { OcrError, OcrScanResult, recognizeMeterReading } from '@/services/ocr/meterOcrService';
-import { PreparedImage, prepareImageForOcr } from '@/services/ocr/prepareImage';
+import { OcrError, OcrScanResult, recognizeMeterReading, rememberMeterReading } from '@/services/ocr/meterOcrService';
+import { ImageCrop, PreparedImage, prepareImageForOcr } from '@/services/ocr/prepareImage';
 import { uploadMeterScan } from '@/services/cloud/supabaseStorage';
 import { vibrate } from '@/services/notifications';
 import { useEnergyStore } from '@/store/useEnergyStore';
 
-export type ScanPhase = 'idle' | 'processing' | 'review' | 'saving';
+export type ScanPhase = 'idle' | 'editing' | 'processing' | 'review' | 'saving';
 
 export interface ScanFeedback {
   tone: 'success' | 'warning' | 'danger' | 'info';
   title: string;
   message?: string;
   /** Permite abrir los ajustes del sistema (permiso denegado). */
-  action?: 'open-settings';
+  action?: 'open-settings' | 'retry-ocr';
 }
 
 export interface MeterScanState {
   phase: ScanPhase;
   imageUri: string | null;
   result: OcrScanResult | null;
+  imageHash?: string;
   feedback: ScanFeedback | null;
 }
 
 const INITIAL: MeterScanState = { phase: 'idle', imageUri: null, result: null, feedback: null };
+const PHOTO_FEEDBACK = {
+  not_a_meter: 'No parece un medidor eléctrico',
+  no_energy_register: 'El visor no muestra energía acumulada',
+  unreadable: 'Lectura sin confirmar',
+  invalid_image: 'Foto incompatible',
+} as const;
 
 export function useMeterScan() {
   const [state, setState] = useState<MeterScanState>(INITIAL);
+  const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
+  const [selection, setSelection] = useState<ImageCrop | null>(null);
   // Ignora resultados de un análisis anterior si el usuario ya empezó otro.
   const requestId = useRef(0);
   // Evita calibrar dos veces si se confirma repetidamente mientras se guarda.
   const saving = useRef(false);
 
-  const analyze = useCallback(async (asset: ImagePicker.ImagePickerAsset) => {
+  const selectPhoto = useCallback((asset: ImagePicker.ImagePickerAsset) => {
+    requestId.current++;
+    setPhoto(asset);
+    setSelection(null);
+    setState({ ...INITIAL, phase: 'editing', imageUri: asset.uri });
+  }, []);
+
+  const analyze = useCallback(async (crop?: ImageCrop) => {
+    if (!photo) return;
+    setSelection(crop ?? null);
     const id = ++requestId.current;
-    setState({ phase: 'processing', imageUri: asset.uri, result: null, feedback: null });
+    setState({ phase: 'processing', imageUri: photo.uri, result: null, feedback: null });
 
     // Siempre se reduce y convierte a JPEG: menos datos y cumple el límite del bucket (JPEG ≤ 5 MB).
     let prepared: PreparedImage;
     try {
-      prepared = await prepareImageForOcr(asset.uri, asset.width, asset.height);
+      prepared = await prepareImageForOcr(photo.uri, photo.width, photo.height, crop);
     } catch {
       if (id !== requestId.current) return;
       setState({
         ...INITIAL,
-        feedback: { tone: 'danger', title: 'No se pudo procesar la foto', message: 'Intenta con otra imagen.' },
+        phase: 'editing',
+        imageUri: photo.uri,
+        feedback: { tone: 'danger', title: 'No se pudo preparar la foto', message: 'Cambia el recorte o prueba con la foto completa.' },
       });
       return;
     }
@@ -77,13 +97,14 @@ export function useMeterScan() {
       const result = await recognizeMeterReading({ base64Image: prepared.base64 });
       if (id !== requestId.current) return;
       vibrate('success');
-      setState({ phase: 'review', imageUri: prepared.uri, result, feedback: null });
+      setState({ phase: 'review', imageUri: prepared.uri, result, imageHash: result.imageHash, feedback: null });
     } catch (err) {
       if (id !== requestId.current) return;
       vibrate('warning');
       const message = err instanceof Error ? err.message : 'No se pudo procesar la imagen.';
+      const reason = err instanceof OcrError ? err.code : 'server';
+      const title = reason in PHOTO_FEEDBACK ? PHOTO_FEEDBACK[reason as keyof typeof PHOTO_FEEDBACK] : 'Lectura automática no disponible';
       if (err instanceof OcrError && (err.code === 'not_a_meter' || err.code === 'invalid_image')) {
-        const title = err.code === 'not_a_meter' ? 'No parece un medidor eléctrico' : 'Foto incompatible';
         setState({ ...INITIAL, feedback: { tone: 'warning', title, message } });
         return;
       }
@@ -92,24 +113,26 @@ export function useMeterScan() {
         phase: 'review',
         imageUri: prepared.uri,
         result: null,
+        imageHash: err instanceof OcrError ? err.imageHash : undefined,
         feedback: {
           tone: 'warning',
-          title: err instanceof OcrError && err.code === 'unreadable' ? 'Lectura sin confirmar' : 'Lectura automática no disponible',
+          title,
           message,
+          action: reason === 'timeout' || reason === 'network' || reason === 'server' ? 'retry-ocr' : undefined,
         },
       });
     }
-  }, []);
+  }, [photo]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     let active = true;
     void ImagePicker.getPendingResultAsync().then((pending) => {
       if (!active || requestId.current !== 0) return;
-      if (pending && 'assets' in pending && pending.assets?.[0]) void analyze(pending.assets[0]);
+      if (pending && 'assets' in pending && pending.assets?.[0]) selectPhoto(pending.assets[0]);
     }).catch(() => undefined);
     return () => { active = false; };
-  }, [analyze]);
+  }, [selectPhoto]);
 
   const pick = useCallback(
     async (source: 'camera' | 'library') => {
@@ -136,7 +159,7 @@ export function useMeterScan() {
             ? await ImagePicker.launchCameraAsync(options)
             : await ImagePicker.launchImageLibraryAsync(options);
         const asset = picked.canceled ? undefined : picked.assets[0];
-        if (asset?.uri) await analyze(asset);
+        if (asset?.uri) selectPhoto(asset);
       } catch {
         setState((s) => ({
           ...s,
@@ -145,8 +168,14 @@ export function useMeterScan() {
         }));
       }
     },
-    [analyze]
+    [selectPhoto]
   );
+
+  const adjustCrop = useCallback(() => {
+    if (!photo) return;
+    requestId.current++;
+    setState({ ...INITIAL, phase: 'editing', imageUri: photo.uri });
+  }, [photo]);
 
   const startManualEntry = useCallback(() => {
     requestId.current++;
@@ -155,6 +184,8 @@ export function useMeterScan() {
 
   const discard = useCallback(() => {
     requestId.current++;
+    setPhoto(null);
+    setSelection(null);
     setState(INITIAL);
   }, []);
 
@@ -166,24 +197,28 @@ export function useMeterScan() {
     async (readingKWh: number) => {
       const store = useEnergyStore.getState();
       const previousKWh = store.ledger.meterKWh;
-      const { imageUri, result } = state;
+      const { imageUri, result, imageHash } = state;
       setState((s) => ({ ...s, phase: 'saving' }));
 
       store.calibrateMeter(readingKWh);
 
-      let cloudSynced = false;
-      let cloudError: string | null = null;
-      if (imageUri && isSupabaseConfigured()) {
-        const upload = await uploadMeterScan(imageUri, {
+      const manual = !result || result.confirmedByUser || result.detectedKWh !== readingKWh;
+      const needsCorrection = imageHash && (!result || result.detectedKWh !== readingKWh);
+      const [upload, remembered] = await Promise.all([
+        imageUri && isSupabaseConfigured() ? uploadMeterScan(imageUri, {
           detectedKWh: readingKWh,
           previousKWh: roundTo(previousKWh, 4),
           differenceKWh: roundTo(readingKWh - previousKWh, 4),
           meterSerial: result?.meterSerial ?? null,
           confidence: result?.confidence ?? null,
-        });
-        cloudSynced = upload.success;
-        cloudError = upload.success ? null : upload.error;
-      }
+        }) : null,
+        needsCorrection ? rememberMeterReading(imageHash, roundTo(readingKWh, 4)).catch(() => false) : true,
+      ]);
+      const cloudSynced = upload?.success === true;
+      const warnings = [
+        upload && !upload.success ? upload.error : '',
+        remembered ? '' : 'Vuelve a confirmar la corrección al escanear esta foto para sincronizarla.',
+      ].filter(Boolean).join(' ');
 
       store.addCapture({
         id: `capture-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -193,15 +228,17 @@ export function useMeterScan() {
         timestamp: Date.now(),
         meterSerial: result?.meterSerial ?? null,
         confidence: result?.confidence ?? null,
-        source: result && result.detectedKWh === readingKWh ? 'ocr' : 'manual',
+        source: manual ? 'manual' : 'ocr',
         cloudSynced,
       });
 
       vibrate('success');
+      setPhoto(null);
+      setSelection(null);
       setState({
         ...INITIAL,
-        feedback: cloudError
-          ? { tone: 'warning', title: 'Medidor calibrado', message: `Guardado en el teléfono. ${cloudError}` }
+        feedback: warnings
+          ? { tone: 'warning', title: 'Medidor calibrado', message: `Guardado en el teléfono. ${warnings}` }
           : {
               tone: 'success',
               title: 'Medidor calibrado',
@@ -227,5 +264,5 @@ export function useMeterScan() {
 
   const clearFeedback = useCallback(() => setState((s) => ({ ...s, feedback: null })), []);
 
-  return { state, pick, startManualEntry, discard, confirm, openSettings, clearFeedback };
+  return { state, photo, selection, pick, analyze, adjustCrop, startManualEntry, discard, confirm, openSettings, clearFeedback };
 }

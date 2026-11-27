@@ -32,6 +32,13 @@ export function ReadingReviewCard({ result, currentMeterKWh, ratePerKWh, saving,
   const isInitialReading = currentMeterKWh <= 0;
   const difference = value === null || isInitialReading ? null : value - currentMeterKWh;
   const lowConfidence = result?.confidence !== null && result?.confidence !== undefined && result.confidence < LOW_CONFIDENCE_PCT;
+  const instructions = result?.confirmedByUser
+    ? 'Esta lectura se guardó cuando confirmaste esta foto.'
+    : result?.cached
+      ? 'Se reutilizó el análisis de esta foto. Compara el resultado con el visor.'
+      : result
+        ? 'Compara con el display y corrige si hace falta.'
+        : 'Escribe los números que muestra el medidor.';
 
   const handleConfirm = () => {
     if (saving) return;
@@ -43,7 +50,7 @@ export function ReadingReviewCard({ result, currentMeterKWh, ratePerKWh, saving,
     <Card style={styles.card} testID="reading-review">
       <SectionHeader
         title={result ? 'Confirma la lectura' : 'Lectura manual'}
-        description={result ? 'Compara con el display y corrige si hace falta.' : 'Escribe los números que muestra el medidor.'}
+        description={instructions}
         trailing={
           result?.confidence != null ? (
             <Badge

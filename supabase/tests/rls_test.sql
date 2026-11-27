@@ -63,6 +63,69 @@ EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'OK: anon no usa OCR';
 END $$;
 RESET ROLE;
 SELECT 'bucket privado: ' || (NOT public) || ', limite: ' || file_size_limit || ', tipos: ' || array_to_string(allowed_mime_types, ',') FROM storage.buckets WHERE id = 'meter-photos';
+
+SET ROLE authenticated;
+DO $$ BEGIN
+  PERFORM count(*) FROM public.ocr_reading_cache;
+  RAISE EXCEPTION 'FALLO: acceso directo a lecturas de OCR';
+EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'OK: la caché de OCR es privada';
+END $$;
+DO $$ BEGIN
+  PERFORM public.claim_ocr_reading('11111111-1111-1111-1111-111111111111', repeat('a', 64), gen_random_uuid());
+  RAISE EXCEPTION 'FALLO: un cliente pudo reservar una lectura directamente';
+EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'OK: solo el servidor puede reservar lecturas';
+END $$;
+RESET ROLE;
+
+SET ROLE service_role;
+DO $$
+DECLARE
+  owner_a uuid := '11111111-1111-1111-1111-111111111111';
+  owner_b uuid := '22222222-2222-2222-2222-222222222222';
+  photo_hash text := repeat('a', 64);
+  lease uuid := gen_random_uuid();
+  replacement uuid := gen_random_uuid();
+  data jsonb := '{"model":"test","reading":{"is_meter":true,"kwh":27}}';
+  result jsonb;
+BEGIN
+  IF public.claim_ocr_reading(owner_a, photo_hash, lease) IS DISTINCT FROM '{"claimed":true}'::jsonb THEN
+    RAISE EXCEPTION 'FALLO: el primer análisis no obtuvo la reserva';
+  END IF;
+  IF public.claim_ocr_reading(owner_a, photo_hash, replacement) IS NOT NULL THEN
+    RAISE EXCEPTION 'FALLO: dos análisis obtuvieron la misma reserva';
+  END IF;
+  UPDATE public.ocr_reading_cache SET lease_until = now() - interval '1 second'
+    WHERE owner_id = owner_a AND image_hash = photo_hash;
+  IF public.claim_ocr_reading(owner_a, photo_hash, replacement) IS DISTINCT FROM '{"claimed":true}'::jsonb THEN
+    RAISE EXCEPTION 'FALLO: la reserva que expiró sigue bloqueando la foto';
+  END IF;
+  UPDATE public.ocr_reading_cache SET payload = data, lease_id = NULL, lease_until = NULL
+    WHERE owner_id = owner_a AND image_hash = photo_hash AND lease_id = replacement;
+  FOR attempt IN 1..20 LOOP
+    result := public.claim_ocr_reading(owner_a, photo_hash, gen_random_uuid());
+    IF result->'payload' IS DISTINCT FROM data THEN RAISE EXCEPTION 'FALLO: cambió la lectura en el intento %', attempt; END IF;
+  END LOOP;
+  IF public.confirm_ocr_reading(owner_b, photo_hash, 400) THEN
+    RAISE EXCEPTION 'FALLO: otra cuenta pudo corregir la lectura';
+  END IF;
+  IF public.confirm_ocr_reading(owner_a, photo_hash, 0.00125) OR NOT public.confirm_ocr_reading(owner_a, photo_hash, 0.002) THEN
+    RAISE EXCEPTION 'FALLO: la corrección no respeta cuatro decimales';
+  END IF;
+  result := public.claim_ocr_reading(owner_a, photo_hash, gen_random_uuid());
+  IF (result->>'confirmed_kwh')::numeric IS DISTINCT FROM 0.002 THEN RAISE EXCEPTION 'FALLO: la corrección no persistió'; END IF;
+  IF public.claim_ocr_reading(owner_b, photo_hash, lease) IS DISTINCT FROM '{"claimed":true}'::jsonb THEN
+    RAISE EXCEPTION 'FALLO: la foto compartió resultado entre cuentas';
+  END IF;
+  UPDATE public.ocr_reading_cache
+    SET payload = '{"model":"test","reading":{"is_meter":true,"kwh":null,"outcome":"no_energy_register"}}',
+        lease_id = NULL, lease_until = NULL
+    WHERE owner_id = owner_b AND image_hash = photo_hash AND lease_id = lease;
+  IF public.confirm_ocr_reading(owner_b, photo_hash, 0.002) THEN
+    RAISE EXCEPTION 'FALLO: se corrigió una foto sin registro de energía';
+  END IF;
+  RAISE NOTICE 'OK: 20 lecturas idénticas, recuperación de reservas y correcciones aisladas por cuenta';
+END $$;
+RESET ROLE;
 SELECT 'search_path RPC: ' || array_to_string(proconfig, ',') FROM pg_proc WHERE proname = 'ingest_esp32_telemetry';
 
 -- Verificaciones finales (abortan si algo no quedó seguro)

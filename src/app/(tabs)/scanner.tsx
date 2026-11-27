@@ -1,5 +1,6 @@
 import { View } from 'react-native';
 import { CaptureHistory } from '@/components/scanner/CaptureHistory';
+import { PhotoCropEditor } from '@/components/scanner/PhotoCropEditor';
 import { ReadingReviewCard } from '@/components/scanner/ReadingReviewCard';
 import { ScanSteps } from '@/components/scanner/ScanSteps';
 import { Viewfinder } from '@/components/scanner/Viewfinder';
@@ -15,10 +16,11 @@ export default function ScannerScreen() {
   const captures = useEnergyStore((s) => s.captures);
   const meterKWh = useEnergyStore((s) => s.ledger.meterKWh);
   const ratePerKWh = useEnergyStore((s) => s.budget.ratePerKWh);
-  const { state, pick, startManualEntry, discard, confirm, openSettings, clearFeedback } = useMeterScan();
+  const { state, photo, selection, pick, analyze, adjustCrop, startManualEntry, discard, confirm, openSettings, clearFeedback } = useMeterScan();
 
   const busy = state.phase === 'processing' || state.phase === 'saving';
   const reviewing = state.phase === 'review' || state.phase === 'saving';
+  const editing = state.phase === 'editing' && photo !== null;
 
   return (
     <Screen
@@ -36,12 +38,22 @@ export default function ScannerScreen() {
           {state.feedback.action === 'open-settings' ? (
             <Button label="Abrir ajustes del teléfono" variant="secondary" icon="cog-outline" onPress={openSettings} />
           ) : null}
+          {state.feedback.action === 'retry-ocr' && photo ? (
+            <Button label="Reintentar análisis" variant="secondary" icon="refresh" disabled={busy} onPress={() => void analyze(selection ?? undefined)} />
+          ) : null}
         </View>
       ) : null}
 
       <Card style={styles.card}>
-        <Viewfinder imageUri={state.imageUri} processing={state.phase === 'processing'} />
-        {reviewing ? null : (
+        {editing ? (
+          <PhotoCropEditor photo={photo} initialSelection={selection} onAnalyze={(crop) => void analyze(crop)} onBack={discard} />
+        ) : (
+          <Viewfinder imageUri={state.imageUri} processing={state.phase === 'processing'} />
+        )}
+        {photo && !editing && !busy ? (
+          <Button label="Ajustar recorte" icon="crop" variant="secondary" onPress={adjustCrop} />
+        ) : null}
+        {state.phase === 'idle' ? (
           <>
             <ScanSteps />
             <View style={styles.actions}>
@@ -71,7 +83,7 @@ export default function ScannerScreen() {
               testID="manual-entry"
             />
           </>
-        )}
+        ) : null}
       </Card>
 
       {reviewing ? (

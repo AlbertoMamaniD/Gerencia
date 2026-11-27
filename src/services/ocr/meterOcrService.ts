@@ -11,6 +11,7 @@ import { CloudAuthError, CloudSession, getCloudSession } from '@/services/cloud/
 export type OcrErrorCode =
   | 'not_configured'
   | 'not_a_meter'
+  | 'no_energy_register'
   | 'unreadable'
   | 'quota'
   | 'too_large'
@@ -21,7 +22,7 @@ export type OcrErrorCode =
   | 'server';
 
 export class OcrError extends Error {
-  constructor(message: string, readonly code: OcrErrorCode) {
+  constructor(message: string, readonly code: OcrErrorCode, readonly imageHash?: string) {
     super(message);
     this.name = 'OcrError';
   }
@@ -32,11 +33,14 @@ export interface OcrScanResult {
   meterSerial: string | null;
   confidence: number | null;
   meterType?: 'analog' | 'digital';
+  confirmedByUser?: boolean;
+  imageHash?: string;
+  cached?: boolean;
   model: string;
   durationMs: number;
 }
 
-const DEFAULT_TIMEOUT_MS = 40000;
+const DEFAULT_TIMEOUT_MS = 45_000;
 const MANUAL_HINT = 'Puedes ingresar la lectura manualmente.';
 
 function normalizeConfidence(value: unknown): number | null {
@@ -63,15 +67,19 @@ export function parseOcrText(text: unknown): Omit<OcrScanResult, 'model' | 'dura
   if (parsed.is_meter === false) {
     throw new OcrError('La foto no parece un medidor de luz. Enfoca el display del medidor.', 'not_a_meter');
   }
+  if (parsed.outcome === 'no_energy_register') {
+    throw new OcrError('El visor muestra otra medida. Busca el contador de energía en Wh, kWh o MWh y ajusta el recorte o elige otra foto.', 'no_energy_register');
+  }
 
+  const value = parsed.kwh;
   const kwhRaw =
-    typeof parsed.kwh === 'string'
-      ? parsed.kwh.replace(/\s+/g, '').replace(',', '.')
-      : parsed.kwh;
+    typeof value === 'string'
+      ? value.replace(/\s+/g, '').replace(',', '.')
+      : value;
   const kwh = typeof kwhRaw === 'string' && /^\d+(?:\.\d{1,4})?$/.test(kwhRaw) ? Number(kwhRaw) : kwhRaw;
   const { min, max } = LIMITS.meterReadingKWh;
   if (parsed.is_meter !== true || typeof kwh !== 'number' || !Number.isFinite(kwh) || kwh < min || kwh > max) {
-    throw new OcrError('Toma otra foto de frente, con los números y la unidad kWh visibles y sin reflejos. También puedes escribir la lectura.', 'unreadable');
+    throw new OcrError('Ajusta el recorte para incluir los números y su unidad, o toma una foto de frente y sin reflejos.', 'unreadable');
   }
 
   const serial =
@@ -86,13 +94,12 @@ export function parseOcrText(text: unknown): Omit<OcrScanResult, 'model' | 'dura
     detectedKWh: kwh,
     meterSerial: serial,
     confidence: normalizeConfidence(parsed.confidence),
+    ...(parsed.confirmed_by_user === true ? { confirmedByUser: true } : {}),
     ...(meterType ? { meterType } : {}),
   };
 }
 
-interface RecognizeOptions {
-  base64Image: string;
-  mimeType?: string;
+interface OcrConnectionOptions {
   url?: string;
   anonKey?: string;
   timeoutMs?: number;
@@ -100,6 +107,20 @@ interface RecognizeOptions {
   /** Permite indicar un slug distinto de EXPO_PUBLIC_OCR_FUNCTION. */
   functionName?: string;
   getSession?: (forceRefresh?: boolean) => Promise<CloudSession>;
+}
+
+interface RecognizeOptions extends OcrConnectionOptions {
+  base64Image: string;
+  mimeType?: string;
+}
+
+interface OcrResponse {
+  error?: string;
+  text?: unknown;
+  model?: unknown;
+  imageHash?: unknown;
+  cached?: boolean;
+  confirmed?: boolean;
 }
 
 function errorForStatus(status: number, errorKey?: string): OcrError {
@@ -111,6 +132,9 @@ function errorForStatus(status: number, errorKey?: string): OcrError {
       return new OcrError('No se pudo validar tu acceso. Vuelve a iniciar sesión en Ajustes o escribe la lectura.', 'unauthorized');
     case 404:
     case 503:
+      if (errorKey === 'analysis_pending' || errorKey === 'analysis_retry' || errorKey === 'cache_unavailable') {
+        return new OcrError(`El análisis guardado aún no está disponible. Intenta otra vez. ${MANUAL_HINT}`, 'server');
+      }
       return new OcrError(`La lectura automática aún no está activada en el servidor. ${MANUAL_HINT}`, 'not_configured');
     case 413:
       return new OcrError('La foto es demasiado pesada. Intenta con otra.', 'too_large');
@@ -126,10 +150,8 @@ function errorForStatus(status: number, errorKey?: string): OcrError {
   }
 }
 
-export async function recognizeMeterReading(options: RecognizeOptions): Promise<OcrScanResult> {
+async function requestOcr(payload: Record<string, unknown>, options: OcrConnectionOptions) {
   const {
-    base64Image,
-    mimeType = 'image/jpeg',
     url = env.supabaseUrl,
     anonKey = env.supabaseAnonKey,
     timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -141,11 +163,6 @@ export async function recognizeMeterReading(options: RecognizeOptions): Promise<
   if (!url || !anonKey) {
     throw new OcrError(`La lectura automática no está configurada. ${MANUAL_HINT}`, 'not_configured');
   }
-  if (!base64Image) {
-    throw new OcrError('No se pudo leer la imagen seleccionada.', 'unreadable');
-  }
-
-  const startedAt = Date.now();
 
   const call = async (forceRefresh: boolean) => {
     let session: CloudSession;
@@ -171,13 +188,13 @@ export async function recognizeMeterReading(options: RecognizeOptions): Promise<
           Authorization: `Bearer ${session.accessToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ image: base64Image, mimeType }),
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
       const body = await response.json().catch((error: unknown) => {
         if (controller.signal.aborted) throw error;
         return null;
-      }) as { error?: string; text?: unknown; model?: unknown } | null;
+      }) as OcrResponse | null;
       return { response, body };
     } catch (err) {
       if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
@@ -197,11 +214,33 @@ export async function recognizeMeterReading(options: RecognizeOptions): Promise<
   if (!response.ok) {
     throw errorForStatus(response.status, body?.error);
   }
+  return body;
+}
 
-  const result = parseOcrText(body?.text);
-  return {
-    ...result,
-    model: typeof body?.model === 'string' ? body.model : 'desconocido',
-    durationMs: Date.now() - startedAt,
-  };
+export async function recognizeMeterReading(options: RecognizeOptions): Promise<OcrScanResult> {
+  const { base64Image, mimeType = 'image/jpeg' } = options;
+  if (!base64Image) throw new OcrError('No se pudo leer la imagen seleccionada.', 'unreadable');
+
+  const startedAt = Date.now();
+  const body = await requestOcr({ image: base64Image, mimeType }, options);
+  const imageHash = typeof body?.imageHash === 'string' && /^[a-f0-9]{64}$/.test(body.imageHash) ? body.imageHash : undefined;
+  try {
+    return {
+      ...parseOcrText(body?.text),
+      imageHash,
+      cached: body?.cached === true,
+      model: typeof body?.model === 'string' ? body.model : 'desconocido',
+      durationMs: Date.now() - startedAt,
+    };
+  } catch (err) {
+    if (imageHash && err instanceof OcrError && err.code === 'unreadable') {
+      throw new OcrError(err.message, err.code, imageHash);
+    }
+    throw err;
+  }
+}
+
+export async function rememberMeterReading(imageHash: string, kwh: number, options: OcrConnectionOptions = {}): Promise<boolean> {
+  const response = await requestOcr({ action: 'confirm', imageHash, kwh }, { timeoutMs: 8000, ...options });
+  return response?.confirmed === true;
 }

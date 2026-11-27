@@ -3,7 +3,7 @@ import { ActivityIndicator } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Screen } from '@/components/layout/Screen';
 import { Banner, Button } from '@/components/ui';
-import { completeGoogleSignIn } from '@/services/cloud/supabaseAuth';
+import { CloudAuthError, completeGoogleSignIn } from '@/services/cloud/supabaseAuth';
 import { useTheme } from '@/theme';
 
 export default function AuthCallbackScreen() {
@@ -13,7 +13,8 @@ export default function AuthCallbackScreen() {
     error_code?: string;
     '#': string;
   }>();
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ message: string; retryable: boolean } | null>(null);
+  const [retry, setRetry] = useState(0);
   const { colors } = useTheme();
 
   useEffect(() => {
@@ -26,16 +27,22 @@ export default function AuthCallbackScreen() {
     }).then(() => {
       if (active) router.replace({ pathname: '/(tabs)/settings', params: { google: 'connected' } });
     }).catch((err: unknown) => {
-      if (active) setFailure(err instanceof Error ? err.message : 'No se pudo conectar con Google.');
+      if (active) setFailure({
+        message: err instanceof Error ? err.message : 'No se pudo conectar con Google.',
+        retryable: err instanceof CloudAuthError && (err.code === 'network' || err.code === 'temporary'),
+      });
     });
     return () => { active = false; };
-  }, [code, error, error_code, hash]);
+  }, [code, error, error_code, hash, retry]);
 
   return (
     <Screen>
       {failure ? (
         <>
-          <Banner tone="danger" title="Acceso con Google" message={failure} />
+          <Banner tone="danger" title="Acceso con Google" message={failure.message} />
+          {failure.retryable ? (
+            <Button label="Reintentar conexión" onPress={() => { setFailure(null); setRetry(value => value + 1); }} />
+          ) : null}
           <Button label="Volver a Ajustes" onPress={() => router.replace('/(tabs)/settings')} />
         </>
       ) : <ActivityIndicator accessibilityLabel="Conectando con Google" size="large" color={colors.primary} />}

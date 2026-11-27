@@ -16,15 +16,15 @@ Este manual detalla paso a paso cómo ejecutar la aplicación en desarrollo (en 
 
 ## ⚙️ 1. Configuración de Variables de Entorno (`.env`)
 
-En la raíz del proyecto (`C:\GERENCIA`), el archivo `.env` ya se encuentra configurado con las credenciales activas del proyecto:
+En la raíz del proyecto (`C:\GERENCIA`), configura la URL, la clave pública de Supabase y el nombre de la función:
 
 ```env
-EXPO_PUBLIC_GEMINI_API_KEY=tu_clave_de_google_ai_studio_aqui
 EXPO_PUBLIC_SUPABASE_URL=https://tu_proyecto.supabase.co
-EXPO_PUBLIC_SUPABASE_ANON_KEY=tu_clave_anonima_de_supabase_aqui
+EXPO_PUBLIC_SUPABASE_ANON_KEY=tu_clave_publica_de_supabase_aqui
+EXPO_PUBLIC_OCR_FUNCTION=hyper-endpoint
 ```
 
-> La lectura del medidor se procesa en una Edge Function de Supabase con Gemini. Las fotos confirmadas se respaldan en el bucket privado `meter-photos`.
+> Guarda `GEMINI_API_KEY` en **Supabase → Edge Functions → Secrets**. Las fotos confirmadas se respaldan en el bucket privado `meter-photos`.
 
 ---
 
@@ -112,16 +112,14 @@ Si necesitas reiniciar o verificar el esquema SQL completo, el archivo maestro s
 La pestaña **Escanear** permite fotografiar el medidor de luz de tu domicilio para registrar la lectura acumulada:
 
 1. Presiona **Tomar foto** o **Galería** (o **Ingresar lectura a mano**).
-2. Dos modelos leen la foto en paralelo. La app propone los kWh acumulados si los modelos coinciden. Si los dígitos o el registro quedan dudosos, toma otra foto o escribe el valor del visor.
+2. Analiza la foto completa o recorta el visor incluyendo los dígitos, el punto decimal y la unidad. Cuando dos lecturas coinciden, la app muestra los kWh. Si queda alguna duda, ajusta el recorte o escribe lo que ves en el visor. Puedes reintentar si el análisis se interrumpe.
 3. Compara la lectura con la foto antes de confirmar. Si el valor retrocede o salta más de 500 kWh, escribe la lectura que ves en el medidor para confirmar la calibración.
 
 ### Despliegue en GERENCIA
 
-Los APK llaman a `hyper-endpoint`. Supabase empaqueta ese endpoint desde `supabase/functions/ocr-meter/index.ts` según `supabase/config.toml`. Configura `GEMINI_API_KEY` en **Edge Functions → Secrets**. Con la CLI de Supabase v3 autenticada, revisa primero la migración y luego publica la función.
+Los APK llaman a `hyper-endpoint`. Supabase empaqueta ese endpoint desde `supabase/functions/ocr-meter/index.ts` según `supabase/config.toml`. Usa la CLI de Supabase v3 autenticada para actualizar el código.
 
 ```powershell
-npx supabase db push --remote=hchigziyarizebvcqwub --dry-run
-npx supabase db push --remote=hchigziyarizebvcqwub
 npx supabase functions deploy hyper-endpoint --remote=hchigziyarizebvcqwub --use-api
 ```
 
@@ -129,7 +127,7 @@ npx supabase functions deploy hyper-endpoint --remote=hchigziyarizebvcqwub --use
 
 - En **Supabase → Auth → URL Configuration**, agrega `ahorratech://auth/callback` a las URL de redirección. Si distribuyes la app web, agrega también la URL de ese sitio terminada en `/auth/callback`.
 - En el cliente OAuth web de **Google Cloud**, usa `https://hchigziyarizebvcqwub.supabase.co/auth/v1/callback` como URI de redirección autorizada.
-- Prueba en un APK de Vista previa o en una compilación propia de AhorraTech. Google usa el esquema `ahorratech` en el móvil y la app ahora incluye `expo-crypto`. En Windows, genera un APK nuevo con `npx eas-cli@latest build --platform android --profile preview`.
+- Para probar Google en Android, instala un APK de vista previa generado con `npx eas-cli@latest build --platform android --profile preview`. El APK registra `ahorratech://auth/callback` para volver a Ajustes y mostrar tu cuenta. Expo Go sirve para probar las pantallas y el escáner.
 
 ---
 

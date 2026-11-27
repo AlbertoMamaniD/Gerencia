@@ -75,6 +75,14 @@ describe('getCloudSession', () => {
     expect(JSON.parse(store.peek() ?? '{}').userId).toBe('u1');
   });
 
+  it('invoca fetch con un receptor compatible con el navegador', async () => {
+    const browserFetch = jest.fn(function (this: unknown) {
+      if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+      return Promise.resolve(res(200, tokens('browser-user')));
+    });
+    await expect(getCloudSession(opts(browserFetch, memoryStore()))).resolves.toMatchObject({ userId: 'browser-user' });
+  });
+
   it('reutiliza la sesión vigente sin llamar al servidor', async () => {
     const store = memoryStore(JSON.stringify({ accessToken: 'a', refreshToken: 'r', expiresAt: NOW + 3600, userId: 'u1' }));
     const fetchImpl = jest.fn();
@@ -216,6 +224,29 @@ describe('signInWithEmail y signUpWithEmail', () => {
     ).rejects.toThrow('Inicio de sesión cancelado.');
     expect(fetchImpl).not.toHaveBeenCalled();
     expect((await readStoredSession(store))?.userId).toBe('anonymous');
+  });
+
+  it('acepta el mismo retorno nativo codificado con tres barras', async () => {
+    const store = memoryStore();
+    const fetchImpl = jest.fn().mockResolvedValue(res(200, tokens('google', NOW + 3600, 'g@example.com')));
+    await expect(signInWithGoogle({
+      ...opts(fetchImpl, store), pendingStore: memoryStore(),
+      openAuthSession: async () => ({ type: 'success', url: 'ahorratech:///auth/callback?code=native-return' }),
+    })).resolves.toMatchObject({ userId: 'google' });
+  });
+
+  it('conserva el intento Google ante una caída temporal y permite reintentar su canje', async () => {
+    const store = memoryStore();
+    const pendingStore = memoryStore();
+    const fetchImpl = jest.fn().mockResolvedValueOnce(res(503, { error_code: 'unexpected_failure' }))
+      .mockResolvedValueOnce(res(200, tokens('google', NOW + 3600, 'g@example.com')));
+    const options = { ...opts(fetchImpl, store), pendingStore };
+    await expect(signInWithGoogle({
+      ...options, openAuthSession: async () => ({ type: 'success', url: 'ahorratech://auth/callback?code=retry-this' }),
+    })).rejects.toMatchObject({ code: 'temporary' });
+    expect(pendingStore.peek()).not.toBeNull();
+    await expect(completeGoogleSignIn({ code: 'retry-this' }, options)).resolves.toMatchObject({ userId: 'google' });
+    expect(pendingStore.peek()).toBeNull();
   });
 
   it('completa el callback una sola vez si lo reciben el navegador y la ruta', async () => {

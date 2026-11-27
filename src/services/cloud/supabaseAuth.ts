@@ -24,7 +24,7 @@ export interface CloudSession {
   email?: string | null;
 }
 
-export type CloudAuthErrorCode = 'not_configured' | 'anonymous_disabled' | 'network' | 'server' | 'cancelled';
+export type CloudAuthErrorCode = 'not_configured' | 'anonymous_disabled' | 'network' | 'server' | 'temporary' | 'cancelled';
 
 export class CloudAuthError extends Error {
   constructor(message: string, readonly code: CloudAuthErrorCode) {
@@ -36,6 +36,7 @@ export class CloudAuthError extends Error {
 export const SESSION_STORAGE_KEY = 'ahorratech.cloud-session';
 /** Se renueva el token si vence en menos de este margen. */
 const REFRESH_MARGIN_SECONDS = 60;
+const AUTH_TIMEOUT_MS = 15_000;
 
 export interface SessionStore {
   get: () => Promise<string | null>;
@@ -120,19 +121,33 @@ export async function readStoredSession(store: SessionStore = defaultStore): Pro
   }
 }
 
-async function authRequest(path: string, body: object, opts: Required<Pick<AuthOptions, 'url' | 'anonKey' | 'fetchImpl'>>) {
-  let response: Response;
+async function authRequest(
+  path: string,
+  body: object,
+  { url, anonKey, fetchImpl }: Required<Pick<AuthOptions, 'url' | 'anonKey' | 'fetchImpl'>>,
+) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AUTH_TIMEOUT_MS);
   try {
-    response = await opts.fetchImpl(`${opts.url}/auth/v1/${path}`, {
+    const response = await fetchImpl(`${url}/auth/v1/${path}`, {
       method: 'POST',
-      headers: { apikey: opts.anonKey, 'Content-Type': 'application/json' },
+      headers: { apikey: anonKey, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: controller.signal,
     });
+    const data: unknown = await response.json().catch((error: unknown) => {
+      if (controller.signal.aborted) throw error;
+      return null;
+    });
+    return { response, data };
   } catch {
+    if (controller.signal.aborted) {
+      throw new CloudAuthError('El servidor de cuentas tardó demasiado. Vuelve a intentar.', 'temporary');
+    }
     throw new CloudAuthError('Sin conexión con el servidor.', 'network');
+  } finally {
+    clearTimeout(timer);
   }
-  const data: unknown = await response.json().catch(() => null);
-  return { response, data };
 }
 
 let inFlight: Promise<CloudSession> | null = null;
@@ -207,7 +222,8 @@ interface GoogleCallback {
 
 function readGoogleCallback(callbackUrl: string, redirectUrl: string): GoogleCallback {
   const [base, query = ''] = callbackUrl.split('#')[0].split('?');
-  if (base !== redirectUrl) {
+  const equivalentNative = redirectUrl === NATIVE_GOOGLE_REDIRECT && base === 'ahorratech:///auth/callback';
+  if (base !== redirectUrl && !equivalentNative) {
     throw new CloudAuthError('Google volvió a una dirección inesperada. Revisa las URL de redirección en Supabase.', 'server');
   }
   const params = new URLSearchParams(query);
@@ -240,7 +256,7 @@ export async function completeGoogleSignIn(
     }
     throw new CloudAuthError('Google no pudo autorizar la cuenta. Revisa la configuración del proveedor en Supabase.', 'server');
   }
-  if (!callback.code) {
+  if (typeof callback.code !== 'string' || !callback.code || callback.code.length > 2048) {
     throw new CloudAuthError('Google no devolvió el código de acceso. Revisa la URL de redirección en Supabase.', 'server');
   }
 
@@ -268,9 +284,15 @@ async function exchangeGoogleCode(code: string, options: GoogleAuthOptions, pend
     throw new CloudAuthError('Los servicios en la nube no están configurados.', 'not_configured');
   }
 
-  const raw = await pendingStore.get();
-  const attempt = raw ? JSON.parse(raw) as { verifier?: string; expiresAt?: number; url?: string } : null;
-  if (!attempt?.verifier || !attempt.expiresAt || attempt.expiresAt <= Date.now() || attempt.url !== url) {
+  let attempt: { verifier?: string; expiresAt?: number; url?: string } | null = null;
+  try {
+    const raw = await pendingStore.get();
+    attempt = raw ? JSON.parse(raw) : null;
+  } catch {
+    await pendingStore.remove().catch(() => undefined);
+  }
+  if (typeof attempt?.verifier !== 'string' || !/^[A-Za-z0-9._~-]{43,128}$/.test(attempt.verifier)
+    || typeof attempt.expiresAt !== 'number' || !Number.isFinite(attempt.expiresAt) || attempt.expiresAt <= Date.now() || attempt.url !== url) {
     throw new CloudAuthError('El acceso de Google ya no está pendiente. Vuelve a iniciar sesión con Google.', 'server');
   }
 
@@ -279,6 +301,9 @@ async function exchangeGoogleCode(code: string, options: GoogleAuthOptions, pend
     { auth_code: code, code_verifier: attempt.verifier },
     { url, anonKey, fetchImpl },
   );
+  if (response.status >= 500 || response.status === 429) {
+    throw new CloudAuthError('El servidor de cuentas está temporalmente ocupado. Reintenta la conexión.', 'temporary');
+  }
   const session = response.ok ? parseSession(data) : null;
   if (!session?.email) {
     throw new CloudAuthError('No se pudo completar el acceso de Google. Vuelve a iniciar sesión con Google.', 'server');

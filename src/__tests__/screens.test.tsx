@@ -10,7 +10,8 @@ import AuthCallbackScreen from '@/app/auth/callback';
 import { isOcrConfigured } from '@/config/env';
 import { CloudAuthError, completeGoogleSignIn, readStoredSession, signInWithGoogle, signOutCloudSession } from '@/services/cloud/supabaseAuth';
 import { fetchHouseholdSettingsFromCloud } from '@/services/cloud/cloudSync';
-import { OcrError, recognizeMeterReading } from '@/services/ocr/meterOcrService';
+import { OcrError, recognizeMeterReading, rememberMeterReading } from '@/services/ocr/meterOcrService';
+import { prepareImageForOcr } from '@/services/ocr/prepareImage';
 import { createInitialPersistedState } from '@/store/migrations';
 import { initialRuntimeState, useEnergyStore } from '@/store/useEnergyStore';
 import { renderWithProviders } from '@/test-utils/render';
@@ -37,6 +38,7 @@ jest.mock('@/services/ocr/prepareImage', () => ({
 jest.mock('@/services/ocr/meterOcrService', () => ({
   ...jest.requireActual('@/services/ocr/meterOcrService'),
   recognizeMeterReading: jest.fn(),
+  rememberMeterReading: jest.fn(),
 }));
 
 jest.mock('@/services/cloud/supabaseAuth', () => ({
@@ -140,6 +142,8 @@ describe('Escanear', () => {
     });
     await renderWithProviders(<ScannerScreen />);
     await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    expect(recognizeMeterReading).not.toHaveBeenCalled();
+    await fireEvent.press(await screen.findByRole('button', { name: 'Analizar foto completa' }));
     const input = await screen.findByTestId('reading-input');
     expect(input).toHaveProp('value', '123,0135');
     expect(ImagePicker.launchImageLibraryAsync).toHaveBeenCalledWith(expect.objectContaining({ allowsEditing: false }));
@@ -147,6 +151,57 @@ describe('Escanear', () => {
     expect(useEnergyStore.getState().captures).toHaveLength(0);
     await fireEvent.press(screen.getByTestId('confirm-reading'));
     expect(useEnergyStore.getState().captures[0]).toMatchObject({ detectedKWh: 123.0135, source: 'ocr' });
+  });
+
+  it('marca el visor, analiza el recorte y permite corregirlo desde la revisión', async () => {
+    selectMeterPhoto();
+    jest.mocked(recognizeMeterReading).mockRejectedValueOnce(new OcrError('Visor borroso', 'unreadable'));
+    await renderWithProviders(<ScannerScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    await fireEvent(await screen.findByTestId('crop-preview'), 'layout', { nativeEvent: { layout: { width: 300, height: 400 } } });
+    const area = screen.getByTestId('crop-area');
+    await fireEvent(area, 'responderGrant', { nativeEvent: { locationX: 30, locationY: 120 } });
+    await fireEvent(area, 'responderMove', { nativeEvent: { locationX: 240, locationY: 200 } });
+    await fireEvent(area, 'responderRelease', { nativeEvent: { locationX: 240, locationY: 200 } });
+    await fireEvent.press(screen.getByRole('button', { name: 'Analizar recorte' }));
+    expect(prepareImageForOcr).toHaveBeenCalledWith('file:///original.heic', 3000, 4000, {
+      left: 0.1, top: 0.3, right: 0.8, bottom: 0.5,
+    });
+    await fireEvent.press(await screen.findByRole('button', { name: 'Ajustar recorte' }));
+    expect(screen.getByRole('button', { name: 'Analizar recorte' })).toBeOnTheScreen();
+  });
+
+  it('guarda la corrección de la foto con los cuatro decimales', async () => {
+    const imageHash = 'a'.repeat(64);
+    selectMeterPhoto();
+    jest.mocked(recognizeMeterReading).mockResolvedValueOnce({
+      detectedKWh: 27, meterSerial: null, confidence: null, model: 'test', durationMs: 100, imageHash,
+    });
+    jest.mocked(rememberMeterReading).mockResolvedValueOnce(true);
+    await renderWithProviders(<ScannerScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Analizar foto completa' }));
+    await fireEvent.changeText(await screen.findByTestId('reading-input'), '27,1254');
+    await fireEvent.press(screen.getByTestId('confirm-reading'));
+
+    expect(await screen.findByText('Medidor calibrado')).toBeOnTheScreen();
+    expect(rememberMeterReading).toHaveBeenCalledTimes(1);
+    expect(rememberMeterReading).toHaveBeenCalledWith(imageHash, 27.1254);
+    expect(useEnergyStore.getState().captures[0]).toMatchObject({ detectedKWh: 27.1254, source: 'manual' });
+  });
+
+  it('permite reintentar con la misma foto después de un tiempo de espera', async () => {
+    selectMeterPhoto();
+    jest.mocked(isOcrConfigured).mockReturnValueOnce(true);
+    jest.mocked(recognizeMeterReading).mockRejectedValueOnce(new OcrError('Tiempo de espera', 'timeout'))
+      .mockResolvedValueOnce({ detectedKWh: 53064.7, meterSerial: null, confidence: null, model: 'test', durationMs: 100 });
+    await renderWithProviders(<ScannerScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Analizar foto completa' }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Reintentar análisis' }));
+    expect(await screen.findByTestId('reading-input')).toHaveProp('value', '53064,7');
+    expect(recognizeMeterReading).toHaveBeenCalledTimes(2);
+    expect(recognizeMeterReading).toHaveBeenNthCalledWith(2, { base64Image: 'cGhvdG8=' });
   });
 
   it('cuando la lectura retrocede pide escribirla antes de calibrar', async () => {
@@ -157,6 +212,7 @@ describe('Escanear', () => {
     });
     await renderWithProviders(<ScannerScreen />);
     await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Analizar foto completa' }));
     expect(await screen.findByText(/La foto mostró 182 kWh/)).toBeOnTheScreen();
     expect(screen.getByTestId('reading-input')).toHaveProp('value', '');
     await fireEvent.press(screen.getByTestId('confirm-reading'));
@@ -172,6 +228,7 @@ describe('Escanear', () => {
     jest.mocked(recognizeMeterReading).mockRejectedValueOnce(new OcrError('Prueba de lectura', errorCode));
     await renderWithProviders(<ScannerScreen />);
     await fireEvent.press(screen.getByRole('button', { name: 'Galería' }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Analizar foto completa' }));
     expect(await screen.findByText(title)).toBeOnTheScreen();
     expect(Boolean(screen.queryByTestId('reading-input'))).toBe(manualEntry);
   });
@@ -187,6 +244,7 @@ describe('Escanear', () => {
         detectedKWh: 42.7, meterSerial: null, confidence: null, model: 'test', durationMs: 100,
       });
       const view = await renderWithProviders(<ScannerScreen />);
+      await fireEvent.press(await screen.findByRole('button', { name: 'Analizar foto completa' }));
       expect(await screen.findByTestId('reading-input')).toHaveProp('value', '42,7');
       await view.unmount();
     } finally {
@@ -295,5 +353,16 @@ describe('Retorno de Google', () => {
     expect(completeGoogleSignIn).toHaveBeenCalledWith(expect.objectContaining({ error: 'access_denied' }));
     await fireEvent.press(screen.getByRole('button', { name: 'Volver a Ajustes' }));
     expect(router.replace).toHaveBeenCalledWith('/(tabs)/settings');
+  });
+
+  it('reintenta el mismo código tras una caída temporal del servidor', async () => {
+    jest.mocked(useLocalSearchParams).mockReturnValue({ code: 'retry-callback' });
+    jest.mocked(completeGoogleSignIn).mockRejectedValueOnce(new CloudAuthError('Servidor temporalmente ocupado', 'temporary'))
+      .mockResolvedValueOnce(googleSession);
+    await renderWithProviders(<AuthCallbackScreen />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Reintentar conexión' }));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith({ pathname: '/(tabs)/settings', params: { google: 'connected' } }));
+    expect(completeGoogleSignIn).toHaveBeenCalledTimes(2);
+    expect(completeGoogleSignIn).toHaveBeenNthCalledWith(2, expect.objectContaining({ code: 'retry-callback' }));
   });
 });
